@@ -236,6 +236,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private int myCombinedScrollTarget = -1;
     /** Last file shown in the continuous view; used to recover when a rebuild loses the offset. */
     private String myCombinedAnchorPath;
+    /** True while setBlocks/recovery is moving the scrollbar programmatically. */
+    private boolean myRestoringCombinedScroll;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -1668,6 +1670,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             java.lang.reflect.Method select = viewer.getClass().getMethod("selectDiffBlock",
                     Class.forName("com.intellij.diff.tools.combined.CombinedBlockId"), boolean.class, policyClass);
             select.invoke(viewer, blockId, false, policy);
+            // Navigation wins over a rebuild's pending scroll restore.
+            myCombinedScrollAlarm.cancelAllRequests();
+            myRestoringCombinedScroll = false;
+            myCombinedScrollTarget = -1;
         } catch (ReflectiveOperationException e) {
             LOG.warn("Base Diff: failed to scroll combined view to " + relativePath, e);
         }
@@ -1769,13 +1775,42 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDiffHolder.add(processor.getComponent(), CARD_COMBINED);
         myDiffCards.show(myDiffHolder, CARD_COMBINED);
         myLoadedPath = null;
-        if (myCombinedAnchorPath != null && containsItem(myCombinedAnchorPath)) {
+        installCombinedScrollTracking(processor);
+        int target = myCombinedScrollTarget;
+        if (target > 0) {
+            JScrollPane pane = findScrollPane(processor.getComponent());
+            if (pane != null) {
+                myRestoringCombinedScroll = true;
+                restoreCombinedScroll(pane, target, 0);
+            }
+        } else if (myCombinedAnchorPath != null && containsItem(myCombinedAnchorPath)) {
             // The viewer was recreated (e.g. it had briefly gone empty). Put the user back at the
             // file they were reading instead of silently restarting from the first one.
             String anchor = myCombinedAnchorPath;
             SwingUtilities.invokeLater(() -> SwingUtilities.invokeLater(
                     () -> scrollToFileInCombined(anchor)));
         }
+    }
+
+    /**
+     * Remember the offset and the visible file whenever the user scrolls, so every later rebuild
+     * can return there. Programmatic restores are ignored.
+     */
+    private void installCombinedScrollTracking(@NotNull CombinedDiffComponentProcessor processor) {
+        JScrollPane pane = findScrollPane(processor.getComponent());
+        if (pane == null || pane.getVerticalScrollBar() == null) {
+            return;
+        }
+        pane.getVerticalScrollBar().addAdjustmentListener(event -> {
+            if (myDisposed || myRestoringCombinedScroll || myCombinedProcessor != processor) {
+                return;
+            }
+            myCombinedScrollTarget = pane.getVerticalScrollBar().getValue();
+            String path = currentCombinedPath();
+            if (path != null) {
+                myCombinedAnchorPath = path;
+            }
+        });
     }
 
     private @NotNull List<CombinedBlockProducer> createCombinedBlocks() {
@@ -1842,9 +1877,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         if (scroll > 0 && scrollPane != null) {
+            myRestoringCombinedScroll = true;
             restoreCombinedScroll(scrollPane, scroll, 0);
-        } else if (scroll == 0) {
-            myCombinedScrollTarget = -1;
+        } else {
+            myRestoringCombinedScroll = false;
         }
     }
 
@@ -1854,12 +1890,18 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
      * file anchor fallback takes over.
      */
     private void restoreCombinedScroll(@NotNull JScrollPane scrollPane, int target, int attempt) {
-        if (myDisposed || attempt > 30) {
+        if (myDisposed) {
+            return;
+        }
+        if (attempt > 30) {
             if (target > 0 && myCombinedAnchorPath != null) {
                 // The rebuild never reached the old offset; keep the reading file instead of
                 // snapping back to the first one.
-                myCombinedScrollTarget = -1;
+                LOG.info("Base Diff: scroll restore fell back to " + myCombinedAnchorPath);
+                myRestoringCombinedScroll = false;
                 scrollToFileInCombined(myCombinedAnchorPath);
+            } else {
+                myRestoringCombinedScroll = false;
             }
             return;
         }
@@ -1877,7 +1919,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 bar.setValue(effective);
             }
             if (bar.getValue() == effective && bar.getMaximum() >= target) {
-                myCombinedScrollTarget = -1;
+                myCombinedScrollTarget = target;
+                myRestoringCombinedScroll = false;
                 return;
             }
             // Keep retrying: new blocks grow their preferred height after the first layout pass,
@@ -1909,7 +1952,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (anchor != null) {
             myCombinedAnchorPath = anchor;
         }
-        myCombinedScrollTarget = -1;
+        myRestoringCombinedScroll = false;
         myCombinedScrollAlarm.cancelAllRequests();
         try {
             myDiffHolder.remove(myCombinedProcessor.getComponent());
