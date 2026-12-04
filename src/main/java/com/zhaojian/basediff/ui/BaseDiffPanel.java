@@ -431,7 +431,14 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
             myChangedPaths = changedPaths;
             myAllItems = items;
+            String pendingFile = myService.consumePendingFilePath();
+            if (pendingFile != null && !myFilterField.getText().isBlank()) {
+                myFilterField.setText("");
+            }
             applyFilter(keepPath, snapshot.manual);
+            if (pendingFile != null) {
+                selectLeafByPath(pendingFile);
+            }
             if (myAllItems.isEmpty()) {
                 clearDiff(snapshot.message == null ? "两个分支之间没有文件变更" : snapshot.message);
             }

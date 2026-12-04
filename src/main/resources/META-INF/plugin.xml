@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.7.0</version>
+    <version>1.8.0</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -11,11 +11,12 @@
             <li>两个分支点选即比，不必每次勾选两个提交；</li>
             <li>分支选择按仓库和当前分支记忆，切 tab、重启 IDE 不丢失；</li>
             <li>代码保存或输入后自动同步，同时保持当前文件与阅读位置；</li>
-            <li>可在工具窗内连续下滑所有文件，或直接编辑右侧并回退单处改动。</li>
+            <li>可在工具窗内连续下滑所有文件，或直接编辑右侧并回退单处改动；编辑器右键可直接打开当前文件的 Base Diff。</li>
         </ul>
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.8.0：编辑器右键新增「Base Diff（当前文件）」，沿用已保存的基准/目标分支，打开工具窗并自动选中该文件；顶栏移除冗余仓库下拉，多仓库切换收进「⋯」。</li>
             <li>1.7.0：顶栏改为「基准分支 + 目标分支」双下拉，支持搜索；目标为当前分支时可编辑，其他分支只读；修复启动时在 EDT 解析分支引用。</li>
             <li>1.6.0：产品收敛为「当前工作区 vs 对比分支」；移除基点提交/提交列表/快速预设；重做分支选择弹窗与顶栏布局。</li>
         </ul>
@@ -41,6 +42,12 @@
                 text="Base Diff（分支对比）"
                 description="打开 Base Diff 工具窗">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="BaseDiff.OpenFile"
+                class="com.zhaojian.basediff.actions.OpenFileBaseDiffAction"
+                text="Base Diff（当前文件）"
+                description="用已保存的基准分支对比当前文件，并打开 Base Diff 工具窗">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </action>
     </actions>
 </idea-plugin>

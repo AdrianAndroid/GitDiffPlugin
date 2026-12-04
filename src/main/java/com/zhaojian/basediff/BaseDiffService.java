@@ -149,6 +149,8 @@ public final class BaseDiffService implements Disposable {
     private String mySelectedRepoPath;
     private boolean mySnapshotMode;
     private int myGeneration;
+    /** File to select once the next READY snapshot arrives (editor context-menu entry point). */
+    private volatile String myPendingFilePath;
 
     public BaseDiffService(@NotNull Project project) {
         myProject = project;
@@ -192,6 +194,23 @@ public final class BaseDiffService implements Disposable {
     public void selectRepo(@NotNull String repoPath) {
         mySelectedRepoPath = repoPath;
         myState.setLastRepoPath(repoPath);
+    }
+
+    /**
+     * Editor context-menu entry point: compare this file with the previously selected base branch,
+     * then select the file in the tool window once the snapshot is ready.
+     */
+    public void openFile(@NotNull GitRepository repo, @NotNull String relativePath) {
+        mySelectedRepoPath = repo.getRoot().getPath();
+        myState.setLastRepoPath(mySelectedRepoPath);
+        myPendingFilePath = relativePath;
+        requestRefresh(true);
+    }
+
+    public @Nullable String consumePendingFilePath() {
+        String pending = myPendingFilePath;
+        myPendingFilePath = null;
+        return pending;
     }
 
     public @NotNull String getBranchName(@NotNull GitRepository repo) {

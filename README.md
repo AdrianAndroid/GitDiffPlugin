@@ -32,6 +32,7 @@ Base Diff for Android Studio / DevEco Studio
 
 - **工具窗 Base Diff**：基准/目标两个可搜索下拉框（固定宽度，本地/远程分支完整名称）；多仓库时在「⋯」菜单切换
 - **文件树**：按目录分组，显示 M/A/D 状态与 `+/-` 行数，支持路径过滤；超过 400 个文件自动切为扁平列表，避免展开卡顿
+- **编辑器右键**：在任意代码文件上右键「Base Diff（当前文件）」，直接用已保存的基准/目标分支打开工具窗并选中该文件
 - **内嵌 diff**：平台 `DiffRequestPanel`，带代码语法高亮（DevEco 中 ArkTS `.ets` 按 `ExtendTypeScript` 语言，AS 中暂无该语言插件）；双击文件可打开标准 Diff 窗口（并排/统一、忽略空白、前后文件导航等全部可用）
 - **目标为当前分支**：对比基准分支最新提交 ↔ 当前工作区（含已暂存、未暂存和未跟踪文件）；右侧可直接编辑，`>>` 可回退单处改动，编辑/回退约 1 秒后自动写回文件（也可点「保存」立即写回）
 - **目标为其他分支**：对比两个分支最新提交，右侧只读
@@ -56,7 +57,7 @@ Base Diff for Android Studio / DevEco Studio
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.7.0.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.8.0.zip`
 
 ## 安装
 
@@ -67,7 +68,7 @@ DevEco Studio 同样在 Settings → Plugins → Install Plugin from Disk… 选
 ## 使用
 
 1. 打开使用 Git 的项目；
-2. 打开 `View → Tool Windows → Base Diff`；
+2. 打开 `View → Tool Windows → Base Diff`，或在编辑器代码上右键「Base Diff（当前文件）」直接定位；
 3. 选择分支：
    - 顶部「基准」下拉框选择左侧分支，默认优先建议当前分支的上游跟踪分支，否则回退到 main/develop/master；
    - 顶部「目标」下拉框默认当前分支；
