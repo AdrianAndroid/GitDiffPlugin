@@ -1,0 +1,1126 @@
+package com.zhaojian.basediff.ui;
+
+import com.intellij.diff.DiffDialogHints;
+import com.intellij.diff.DiffManager;
+import com.intellij.diff.DiffRequestPanel;
+import com.intellij.diff.chains.DiffRequestProducer;
+import com.intellij.diff.chains.DiffRequestProducerException;
+import com.intellij.diff.chains.SimpleDiffRequestChain;
+import com.intellij.diff.contents.DiffContent;
+import com.intellij.diff.contents.DocumentContent;
+import com.intellij.diff.requests.ContentDiffRequest;
+import com.intellij.diff.requests.DiffRequest;
+import com.intellij.diff.requests.SimpleDiffRequest;
+import com.intellij.diff.DiffContentFactory;
+import com.intellij.diff.util.DiffUserDataKeys;
+import com.intellij.diff.tools.combined.CombinedBlockProducer;
+import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
+import com.intellij.diff.tools.combined.CombinedPathBlockId;
+import com.intellij.diff.util.DiffUserDataKeysEx;
+
+import com.intellij.openapi.Disposable;
+import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.progress.ProcessCanceledException;
+import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.progress.Task;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.ComboBox;
+import com.intellij.openapi.ui.DialogWrapper;
+import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.util.UserDataHolder;
+import com.intellij.openapi.util.UserDataHolderBase;
+import com.intellij.lang.Language;
+import com.intellij.openapi.fileTypes.FileType;
+import com.intellij.openapi.fileTypes.FileTypeManager;
+import com.intellij.openapi.fileTypes.LanguageFileType;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.event.DocumentListener;
+import com.intellij.openapi.command.WriteCommandAction;
+import com.intellij.openapi.vfs.VfsUtilCore;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vcs.FilePath;
+import com.intellij.openapi.vcs.changes.Change;
+import com.intellij.openapi.vcs.changes.ContentRevision;
+import com.intellij.openapi.vcs.changes.actions.diff.ChangeDiffRequestProducer;
+import com.intellij.ui.ColoredTreeCellRenderer;
+import com.intellij.ui.DocumentAdapter;
+import com.intellij.ui.JBColor;
+import com.intellij.ui.JBSplitter;
+import com.intellij.ui.SimpleTextAttributes;
+import com.intellij.ui.components.JBLabel;
+import com.intellij.ui.components.JBScrollPane;
+import com.intellij.ui.components.JBTextField;
+import com.intellij.util.Alarm;
+import com.intellij.util.ui.JBUI;
+import com.intellij.openapi.vcs.changes.actions.diff.CombinedDiffManagerImpl;
+import com.zhaojian.basediff.BaseDiffService;
+import git4idea.repo.GitRepository;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JPanel;
+import javax.swing.JTree;
+import javax.swing.KeyStroke;
+import javax.swing.Timer;
+import javax.swing.SwingConstants;
+import javax.swing.event.DocumentEvent;
+import javax.swing.tree.DefaultMutableTreeNode;
+import javax.swing.tree.DefaultTreeModel;
+import javax.swing.tree.TreePath;
+import javax.swing.tree.TreeSelectionModel;
+import java.awt.BorderLayout;
+import java.awt.CardLayout;
+import java.awt.FlowLayout;
+import java.awt.Toolkit;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Main tool window UI.
+ *
+ * <p>Everything except the header, the banner and the empty states is delegated to
+ * the platform: the diff viewer is an embedded {@link DiffRequestPanel}, and the
+ * standard diff window is opened through {@link DiffManager}.
+ */
+public final class BaseDiffPanel extends JPanel implements Disposable {
+
+    private static final Logger LOG = Logger.getInstance(BaseDiffPanel.class);
+
+    private static final String CARD_DIFF = "diff";
+    private static final String CARD_PLACEHOLDER = "placeholder";
+
+    private final Project myProject;
+    private final BaseDiffService myService;
+
+    private final JComboBox<RepoItem> myRepoCombo;
+    private final JButton myBaseButton;
+    private final JButton myRefreshButton;
+    private final JCheckBox mySnapshotCheck;
+    private final JCheckBox myWorkingTreeCheck;
+    private final JButton mySaveButton;
+    private final JButton myAllFilesButton;
+    private final JPanel myBanner;
+    private final JBLabel myBannerLabel;
+    private final JButton myUpdateButton;
+    private final JBTextField myFilterField;
+    private final JTree myTree;
+    private final JPanel myDiffHolder;
+    private final CardLayout myDiffCards;
+    private final JBLabel myPlaceholder;
+    private final DiffRequestPanel myDiffPanel;
+
+    private final Alarm myEditableAlarm;
+    private final Alarm myFilterAlarm;
+    private final Map<VirtualFile, Document> myPendingEdits = new ConcurrentHashMap<>();
+    /** Small LRU of already-built requests; avoids re-reading Git blobs when switching files. */
+    private final Map<String, DiffRequest> myRequestCache = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, DiffRequest> eldest) {
+            return size() > 24;
+        }
+    };
+
+    private List<ChangeItem> myAllItems = List.of();
+    private List<ChangeItem> myFilteredItems = List.of();
+    private BaseDiffService.Snapshot mySnapshot;
+    private String myLoadedPath;
+    private String myRepoSignature;
+    private boolean myUpdatingUi;
+    private boolean mySuppressSelectionLoad;
+    private boolean myDisposed;
+
+    public BaseDiffPanel(@NotNull Project project) {
+        super(new BorderLayout());
+        myProject = project;
+        myService = project.getService(BaseDiffService.class);
+        myEditableAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myFilterAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+
+        myRepoCombo = new ComboBox<>();
+        myRepoCombo.setToolTipText("选择 Git 仓库");
+        myBaseButton = new JButton("选择基点…");
+        myRefreshButton = new JButton("刷新");
+        mySnapshotCheck = new JCheckBox("快照");
+        mySnapshotCheck.setToolTipText("勾选后不自动刷新，只有点击「刷新」才更新");
+        myWorkingTreeCheck = new JCheckBox("未提交");
+        myWorkingTreeCheck.setToolTipText("对比基点与当前工作区：包含已暂存、未暂存和未跟踪文件；右侧可直接编辑");
+        mySaveButton = new JButton("保存");
+        mySaveButton.setToolTipText("立即把右侧的编辑与 >> 回退写入工作区文件；编辑后约 1 秒也会自动写回");
+        myAllFilesButton = new JButton("同屏");
+        myAllFilesButton.setToolTipText("在一个 diff 窗口中同屏展示所有文件（Show All Files In One Diff View）");
+        myAllFilesButton.setEnabled(false);
+        mySaveButton.setEnabled(false);
+        myBanner = new JPanel(new BorderLayout());
+        myBannerLabel = new JBLabel();
+        myUpdateButton = new JButton("刷新到最新");
+
+        myFilterField = new JBTextField();
+        myFilterField.getEmptyText().setText("按路径过滤…");
+
+        myTree = new JTree(new DefaultTreeModel(new DefaultMutableTreeNode()));
+        myTree.setRootVisible(false);
+        myTree.setShowsRootHandles(true);
+        myTree.setCellRenderer(new ChangeTreeRenderer());
+        myTree.getSelectionModel().setSelectionMode(TreeSelectionModel.SINGLE_TREE_SELECTION);
+
+        myDiffCards = new CardLayout();
+        myDiffHolder = new JPanel(myDiffCards);
+        myPlaceholder = new JBLabel();
+        myPlaceholder.setHorizontalAlignment(SwingConstants.CENTER);
+        myPlaceholder.setVerticalAlignment(SwingConstants.CENTER);
+        myDiffHolder.add(myPlaceholder, CARD_PLACEHOLDER);
+        myDiffPanel = DiffManager.getInstance().createRequestPanel(project, this, null);
+        if (myDiffPanel != null) {
+            myDiffHolder.add(myDiffPanel.getComponent(), CARD_DIFF);
+        }
+        myWorkingTreeCheck.setSelected(myService.isIncludeWorkingTree());
+
+        add(createTopBar(), BorderLayout.NORTH);
+        JPanel body = new JPanel(new BorderLayout());
+        body.add(createSplitter(), BorderLayout.CENTER);
+        add(body, BorderLayout.CENTER);
+
+        installListeners();
+        reloadRepoCombo();
+        myService.requestRefresh(true);
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    private @NotNull JComponent createTopBar() {
+        JPanel bar = new JPanel(new BorderLayout(8, 0));
+        bar.setBorder(JBUI.Borders.empty(2, 4));
+        bar.setOpaque(false);
+
+        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        left.setOpaque(false);
+        left.add(myRepoCombo);
+        left.add(myBaseButton);
+        left.add(myWorkingTreeCheck);
+
+        JPanel center = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        center.setOpaque(false);
+        myBannerLabel.setForeground(JBColor.GRAY);
+        center.add(myBannerLabel);
+
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        right.setOpaque(false);
+        right.add(mySaveButton);
+        right.add(myAllFilesButton);
+        right.add(mySnapshotCheck);
+        right.add(myRefreshButton);
+
+        bar.add(left, BorderLayout.WEST);
+        bar.add(center, BorderLayout.CENTER);
+        bar.add(right, BorderLayout.EAST);
+        return bar;
+    }
+
+    private @NotNull JComponent createBannerPanel() {
+        return myBanner;
+    }
+
+    private @NotNull JComponent createSplitter() {
+        JPanel left = new JPanel(new BorderLayout());
+        left.add(myFilterField, BorderLayout.NORTH);
+        left.add(new JBScrollPane(myTree), BorderLayout.CENTER);
+
+        JBSplitter splitter = new JBSplitter(false, 0.27f);
+        splitter.setSplitterProportionKey("BaseDiff.splitter");
+        splitter.setFirstComponent(left);
+        splitter.setSecondComponent(myDiffHolder);
+        return splitter;
+    }
+
+    // ---------------------------------------------------------------- listeners
+
+    private void installListeners() {
+        myRepoCombo.addActionListener(e -> {
+            if (myUpdatingUi) {
+                return;
+            }
+            RepoItem item = (RepoItem) myRepoCombo.getSelectedItem();
+            if (item != null) {
+                myService.selectRepo(item.path);
+                myService.requestRefresh(true);
+            }
+        });
+        myBaseButton.addActionListener(e -> chooseBaseCommit());
+        myRefreshButton.addActionListener(e -> myService.requestRefresh(true));
+        myUpdateButton.addActionListener(e -> myService.requestRefresh(true));
+        mySnapshotCheck.addActionListener(e -> {
+            myService.setSnapshotMode(mySnapshotCheck.isSelected());
+            if (!mySnapshotCheck.isSelected()) {
+                myService.requestRefresh(true);
+            }
+        });
+        myWorkingTreeCheck.addActionListener(e -> {
+            if (!myUpdatingUi) {
+                myService.setIncludeWorkingTree(myWorkingTreeCheck.isSelected());
+            }
+        });
+        mySaveButton.addActionListener(e -> saveWorkingTree());
+        myAllFilesButton.addActionListener(e -> openAllFilesInOneDiffView());
+        myFilterField.getDocument().addDocumentListener(new DocumentAdapter() {
+            @Override
+            protected void textChanged(@NotNull DocumentEvent event) {
+                myFilterAlarm.cancelAllRequests();
+                myFilterAlarm.addRequest(() -> applyFilter(getSelectedPath(), false), 150);
+            }
+        });
+        myTree.addTreeSelectionListener(e -> {
+            if (mySuppressSelectionLoad) {
+                return;
+            }
+            ChangeItem item = getSelectedItem();
+            if (item != null) {
+                maybeLoadDiff(item, false);
+            }
+        });
+        myTree.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent event) {
+                if (event.getClickCount() == 2) {
+                    openStandardDiffWindow();
+                }
+            }
+        });
+        myTree.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyPressed(KeyEvent event) {
+                if (event.getKeyCode() == KeyEvent.VK_ENTER) {
+                    ChangeItem item = getSelectedItem();
+                    if (item != null) {
+                        maybeLoadDiff(item, true);
+                    }
+                }
+            }
+        });
+        // Swing binds F2 to "start editing" on trees; this tree is not editable.
+        myTree.unregisterKeyboardAction(KeyStroke.getKeyStroke(KeyEvent.VK_F2, 0));
+        registerKeyboardAction(e -> saveWorkingTree(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_S, Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()),
+                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+
+        myProject.getMessageBus().connect(this).subscribe(BaseDiffService.TOPIC, snapshot -> {
+            if (!myDisposed) {
+                onSnapshot(snapshot);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- snapshot handling
+
+    private void onSnapshot(@NotNull BaseDiffService.Snapshot snapshot) {
+        mySnapshot = snapshot;
+        if (snapshot.manual) {
+            myRequestCache.clear();
+        }
+        reloadRepoCombo();
+        updateHeader(snapshot);
+        if (snapshot.status != BaseDiffService.Status.READY) {
+            myBannerLabel.setText("");
+        }
+
+        String keepPath = getSelectedPath();
+        if (keepPath == null) {
+            keepPath = myLoadedPath;
+        }
+
+        if (snapshot.status == BaseDiffService.Status.READY) {
+            List<ChangeItem> items = new ArrayList<>();
+            for (Change change : snapshot.changes) {
+                String relative = BaseDiffService.getChangePath(change, snapshot.repoPath);
+                items.add(new ChangeItem(change, relative, snapshot.stats.get(relative)));
+            }
+            myAllItems = items;
+            applyFilter(keepPath, snapshot.manual);
+            if (myAllItems.isEmpty()) {
+                clearDiff(snapshot.message == null ? "基点与 HEAD 之间没有文件变更" : snapshot.message);
+            }
+            updateBanner(snapshot);
+        } else {
+            myAllItems = List.of();
+            myFilteredItems = List.of();
+            mySuppressSelectionLoad = true;
+            try {
+                myTree.setModel(new DefaultTreeModel(new DefaultMutableTreeNode()));
+            } finally {
+                mySuppressSelectionLoad = false;
+            }
+            clearDiff(messageFor(snapshot));
+            myBanner.setVisible(false);
+        }
+    }
+
+    private void applyFilter(@Nullable String keepPath, boolean forceDiffReload) {
+        String query = myFilterField.getText().trim().toLowerCase(Locale.ROOT);
+        List<ChangeItem> filtered = new ArrayList<>();
+        for (ChangeItem item : myAllItems) {
+            if (query.isEmpty() || item.relPath.toLowerCase(Locale.ROOT).contains(query)) {
+                filtered.add(item);
+            }
+        }
+        myFilteredItems = filtered;
+
+        mySuppressSelectionLoad = true;
+        try {
+            rebuildTree(keepPath);
+        } finally {
+            mySuppressSelectionLoad = false;
+        }
+
+        ChangeItem selected = getSelectedItem();
+        if (selected == null && !myFilteredItems.isEmpty()) {
+            selectFirstLeaf();
+            selected = getSelectedItem();
+        }
+
+        if (selected != null) {
+            maybeLoadDiff(selected, forceDiffReload || !selected.relPath.equals(myLoadedPath));
+        } else {
+            String filterText = myFilterField.getText().trim();
+            if (myAllItems.isEmpty()) {
+                clearDiff("");
+            } else if (!filterText.isEmpty()) {
+                clearDiff("没有匹配的文件");
+            } else {
+                clearDiff("选择左侧文件查看 diff");
+            }
+        }
+    }
+
+    private void rebuildTree(@Nullable String preservePath) {
+        DefaultMutableTreeNode root = new DefaultMutableTreeNode();
+
+        // For very large change sets a directory tree means thousands of folder nodes and repeated
+        // expansion. A flat list is dramatically cheaper to build and scrolls predictably.
+        boolean flat = myFilteredItems.size() > 400;
+        if (flat) {
+            for (ChangeItem item : myFilteredItems) {
+                root.add(new DefaultMutableTreeNode(new ChangeItem(item.change, item.relPath, item.stats, true)));
+            }
+        } else {
+            Map<String, DefaultMutableTreeNode> folders = new HashMap<>();
+            for (ChangeItem item : myFilteredItems) {
+                DefaultMutableTreeNode parent = root;
+                String dir = parentPath(item.relPath);
+                if (!dir.isEmpty()) {
+                    StringBuilder accumulated = new StringBuilder();
+                    for (String segment : dir.split("/")) {
+                        if (segment.isEmpty()) {
+                            continue;
+                        }
+                        if (accumulated.length() > 0) {
+                            accumulated.append('/');
+                        }
+                        accumulated.append(segment);
+                        String key = accumulated.toString();
+                        DefaultMutableTreeNode node = folders.get(key);
+                        if (node == null) {
+                            node = new DefaultMutableTreeNode(new DirNode(key, segment));
+                            parent.add(node);
+                            folders.put(key, node);
+                        }
+                        parent = node;
+                    }
+                }
+                parent.add(new DefaultMutableTreeNode(item));
+            }
+        }
+
+        myTree.setModel(new DefaultTreeModel(root));
+        if (!flat) {
+            // Ascending order is required: expanding a row reveals new rows to expand.
+            for (int row = 0; row < myTree.getRowCount(); row++) {
+                myTree.expandRow(row);
+            }
+        }
+        if (preservePath != null) {
+            selectLeafByPath(preservePath);
+        }
+        if (myTree.getSelectionCount() == 0 && !myFilteredItems.isEmpty()) {
+            selectFirstLeaf();
+        }
+    }
+
+    private void updateHeader(@NotNull BaseDiffService.Snapshot snapshot) {
+        boolean hasRepos = !myService.getRepositories().isEmpty();
+        myBaseButton.setEnabled(hasRepos);
+        myUpdatingUi = true;
+        try {
+            myWorkingTreeCheck.setSelected(snapshot.includeWorkingTree);
+            mySaveButton.setEnabled(snapshot.includeWorkingTree && snapshot.status == BaseDiffService.Status.READY);
+            myAllFilesButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
+        } finally {
+            myUpdatingUi = false;
+        }
+        if (snapshot.baseHash != null) {
+            String subject = snapshot.baseSubject == null ? "" : " · " + truncate(snapshot.baseSubject, 16);
+            myBaseButton.setText(BaseDiffService.shortHash(snapshot.baseHash) + subject);
+            StringBuilder tip = new StringBuilder("基点：").append(snapshot.baseHash);
+            if (snapshot.baseAuthor != null) {
+                tip.append("\n作者：").append(snapshot.baseAuthor);
+            }
+            if (snapshot.baseTime > 0) {
+                tip.append("\n时间：").append(new SimpleDateFormat("yyyy-MM-dd HH:mm").format(new Date(snapshot.baseTime)));
+            }
+            myBaseButton.setToolTipText(tip.toString());
+        } else {
+            myBaseButton.setText("选择基点…");
+            myBaseButton.setToolTipText("选择一个基准提交，之后所有新提交都会累加到对比中");
+        }
+    }
+
+    private void updateBanner(@NotNull BaseDiffService.Snapshot snapshot) {
+        String commits = snapshot.newCommits > 0
+                ? snapshot.newCommits + " 个提交"
+                : "已到 HEAD";
+        String suffix = snapshot.includeWorkingTree ? " · 工作区" : "";
+        myBannerLabel.setText(commits + " · HEAD " + BaseDiffService.shortHash(snapshot.headHash) + suffix);
+    }
+
+    private @NotNull String messageFor(@NotNull BaseDiffService.Snapshot snapshot) {
+        switch (snapshot.status) {
+            case NO_REPO:
+                return "没有检测到 Git 仓库。请先打开一个使用 Git 的项目。";
+            case NO_BASE:
+                return "还没有选择基点。<br>点击左上角「选择基点…」，或在 Git Log 中右键提交选择「以该提交为基点并对比」。";
+            case EMPTY_REPO:
+                return "当前仓库还没有提交。";
+            case INVALID_BASE:
+                return snapshot.message == null ? "基点无效。" : snapshot.message;
+            default:
+                return snapshot.message == null ? "" : snapshot.message;
+        }
+    }
+
+    // ---------------------------------------------------------------- diff loading
+
+    private void maybeLoadDiff(@NotNull ChangeItem item, boolean force) {
+        if (!force && item.relPath.equals(myLoadedPath)) {
+            return;
+        }
+        loadDiffAsync(item);
+    }
+
+    private void loadDiffAsync(@NotNull ChangeItem item) {
+        DiffRequest cached = myRequestCache.get(item.relPath);
+        if (cached != null && myDiffPanel != null) {
+            myDiffCards.show(myDiffHolder, CARD_DIFF);
+            myDiffPanel.setRequest(cached);
+            myLoadedPath = item.relPath;
+            return;
+        }
+        myLoadedPath = null;
+        myPlaceholder.setText(toHtml("正在加载 diff…"));
+        myDiffCards.show(myDiffHolder, CARD_PLACEHOLDER);
+
+        Change change = item.change;
+        String relPath = item.relPath;
+        BaseDiffService.Snapshot snapshotAtRequest = mySnapshot;
+        boolean includeWorkingTree = snapshotAtRequest != null && snapshotAtRequest.includeWorkingTree;
+
+        Task.Backgroundable task = new Task.Backgroundable(myProject, "Base Diff: 加载 " + item.name, true) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                DiffRequest request = null;
+                String error = null;
+                try {
+                    request = createHighlightedRequest(change, includeWorkingTree, indicator);
+                    if (request == null) {
+                        error = "无法为该文件生成 diff（可能是二进制或不受支持的文件类型）";
+                    } else {
+                        LOG.info("Base Diff: diff request for " + relPath + " -> " + describeRequest(request));
+                    }
+                } catch (ProcessCanceledException canceled) {
+                    return;
+                } catch (Exception e) {
+                    error = e.getMessage() == null ? e.toString() : e.getMessage();
+                }
+
+                DiffRequest finalRequest = request;
+                String finalError = error;
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    if (myDisposed || mySnapshot != snapshotAtRequest || !relPath.equals(getSelectedPath())) {
+                        return;
+                    }
+                    if (finalRequest != null && myDiffPanel != null) {
+                        myRequestCache.put(relPath, finalRequest);
+                        myDiffCards.show(myDiffHolder, CARD_DIFF);
+                        myDiffPanel.setRequest(finalRequest);
+                        myLoadedPath = relPath;
+                    } else {
+                        clearDiff(finalError == null ? "没有可用的 diff" : finalError);
+                    }
+                }, ModalityState.any());
+            }
+        };
+        ProgressManager.getInstance().run(task);
+    }
+
+    /**
+     * VCS revision contents have no real VirtualFile. Creating DiffContent from a FilePath alone can lose
+     * the file type, which disables syntax highlighting in the diff editor. Build the content with an
+     * explicit FileType. Do NOT attach a fake VirtualFile: that would run PSI/daemon analysis and paint
+     * false "unresolved symbol" errors on historical content. Without a highlight file the platform
+     * creates a syntax-only highlighter, which is exactly what a diff preview needs.
+     */
+    private @Nullable DiffRequest createHighlightedRequest(@NotNull Change change,
+                                                          boolean includeWorkingTree,
+                                                          @NotNull ProgressIndicator indicator) throws Exception {
+        ContentRevision before = change.getBeforeRevision();
+        ContentRevision after = change.getAfterRevision();
+        FilePath path = after != null ? after.getFile() : before != null ? before.getFile() : null;
+        if (path == null) {
+            return null;
+        }
+
+        String beforeName = before != null ? before.getFile().getName() : path.getName();
+        String afterName = after != null ? after.getFile().getName() : path.getName();
+        FileType fileType = FileTypeManager.getInstance().getFileTypeByFileName(afterName);
+
+        if (fileType.isBinary()) {
+            ChangeDiffRequestProducer producer = ChangeDiffRequestProducer.create(myProject, change);
+            return producer == null ? null : producer.process(new UserDataHolderBase(), indicator);
+        }
+
+        String beforeText = before == null ? null : before.getContent();
+        String afterText = after == null ? null : after.getContent();
+        if ((before != null && beforeText == null) || (after != null && afterText == null)) {
+            ChangeDiffRequestProducer producer = ChangeDiffRequestProducer.create(myProject, change);
+            return producer == null ? null : producer.process(new UserDataHolderBase(), indicator);
+        }
+
+        Language language = fileType instanceof LanguageFileType ? ((LanguageFileType) fileType).getLanguage() : null;
+        DiffContent left = before == null
+                ? DiffContentFactory.getInstance().createEmpty()
+                : DiffContentFactory.getInstance().create(myProject, beforeText, fileType);
+        // In working-tree mode the right side must be writable so the platform offers the ">>" gutter
+        // action to revert a single change. Use an in-memory editable document and write it back to the
+        // file ourselves: binding a real file document here would enable daemon/PSI error highlighting
+        // in the diff editor and paint unrelated red errors over the code.
+        VirtualFile afterFile = after == null ? null : after.getFile().getVirtualFile();
+        // Avoid building an editable document for a multi-megabyte file: document creation and the
+        // gutter diff would dominate the UI thread.
+        boolean huge = afterText != null && afterText.length() > 2_000_000;
+        boolean editableRight = !huge && includeWorkingTree
+                && afterFile != null && afterFile.isValid() && !afterFile.isDirectory();
+        if (editableRight) {
+            Document live = ApplicationManager.getApplication().runReadAction(
+                    (com.intellij.openapi.util.Computable<Document>)
+                            () -> FileDocumentManager.getInstance().getDocument(afterFile));
+            if (live != null && FileDocumentManager.getInstance().isDocumentUnsaved(live)) {
+                // Include unsaved edits that are not yet on disk. A saved document may be stale in the
+                // VFS cache, so prefer the current-revision content in that case.
+                afterText = live.getText();
+            }
+        }
+        DiffContent right;
+        if (after == null) {
+            right = DiffContentFactory.getInstance().createEmpty();
+        } else if (editableRight) {
+            right = createEditableContent(afterText, fileType, afterFile);
+        } else {
+            right = DiffContentFactory.getInstance().create(myProject, afterText, fileType);
+        }
+        if (language != null) {
+            // Makes DiffUtil.createEditorHighlighter take the language branch and build a lexer-only
+            // (syntax) highlighter instead of a PSI highlighter that requires a real VirtualFile.
+            left.putUserData(DiffUserDataKeys.LANGUAGE, language);
+            right.putUserData(DiffUserDataKeys.LANGUAGE, language);
+        }
+
+        String title = ChangeDiffRequestProducer.getRequestTitle(change);
+        String leftTitle = before == null ? "" : ChangeDiffRequestProducer.getRevisionTitleOrEmpty(before);
+        String rightTitle = after == null ? "" : ChangeDiffRequestProducer.getRevisionTitleOrEmpty(after);
+        if (includeWorkingTree) {
+            rightTitle = "工作区（可编辑）";
+        }
+        SimpleDiffRequest request = new SimpleDiffRequest(title, left, right, leftTitle, rightTitle);
+        if (includeWorkingTree) {
+            // Makes the standard diff viewer treat this as "base vs local": the gutter action becomes
+            // "revert this change" and applies the left hunk to the editable right document.
+            request.putUserData(DiffUserDataKeysEx.LAST_REVISION_WITH_LOCAL, true);
+            request.putUserData(DiffUserDataKeysEx.VCS_DIFF_RIGHT_CONTENT_TITLE, "工作区（可编辑）");
+        }
+        LOG.info("Base Diff: content type=" + fileType.getName() + ", language=" + language
+                + ", file=" + afterName + ", editableRight=" + editableRight);
+        return request;
+    }
+
+    private static @NotNull String describeRequest(@NotNull DiffRequest request) {
+        if (!(request instanceof ContentDiffRequest)) {
+            return request.getClass().getSimpleName();
+        }
+        StringBuilder result = new StringBuilder();
+        for (DiffContent content : ((ContentDiffRequest) request).getContents()) {
+            result.append(content.getClass().getSimpleName());
+            if (content instanceof DocumentContent) {
+                DocumentContent documentContent = (DocumentContent) content;
+                result.append("[type=").append(documentContent.getContentType())
+                        .append(", highlightFile=").append(documentContent.getHighlightFile()).append(']');
+            }
+            result.append(' ');
+        }
+        return result.toString();
+    }
+
+    private void clearDiff(@NotNull String message) {
+        myLoadedPath = null;
+        myPlaceholder.setText(toHtml(message));
+        myDiffCards.show(myDiffHolder, CARD_PLACEHOLDER);
+    }
+
+    private void openStandardDiffWindow() {
+        ChangeItem selected = getSelectedItem();
+        if (selected == null) {
+            return;
+        }
+        openDiffChainWindow(selected.change);
+    }
+
+    /**
+     * "Show All Files In One Diff View": ask the platform combined viewer to lay every file out in a
+     * single scrollable window instead of one diff at a time. Producers stay lazy, so only the
+     * blocks the viewer preloads are actually read from Git.
+     */
+    private void openAllFilesInOneDiffView() {
+        if (mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY || mySnapshot.changes.isEmpty()) {
+            return;
+        }
+        boolean includeWorkingTree = mySnapshot.includeWorkingTree;
+        List<CombinedBlockProducer> blocks = new ArrayList<>();
+        for (Change change : mySnapshot.changes) {
+            String relPath = BaseDiffService.getChangePath(change, mySnapshot.repoPath);
+            ContentRevision revision = change.getAfterRevision() != null
+                    ? change.getAfterRevision()
+                    : change.getBeforeRevision();
+            if (revision == null) {
+                continue;
+            }
+            DiffRequestProducer producer = createProducer(change, relPath, includeWorkingTree);
+            blocks.add(new CombinedBlockProducer(
+                    new CombinedPathBlockId(revision.getFile(), change.getFileStatus(), relPath), producer));
+        }
+        if (blocks.isEmpty()) {
+            return;
+        }
+
+        CombinedDiffManagerImpl manager = new CombinedDiffManagerImpl(myProject);
+        CombinedDiffComponentProcessor processor =
+                manager.createProcessor("Base Diff", List.of(), List.of());
+        processor.setBlocks(blocks);
+
+        DialogWrapper dialog = new DialogWrapper(myProject, false) {
+            {
+                setTitle("Base Diff · 全部文件同屏");
+                setSize(1560, 1000);
+                init();
+            }
+
+            @Override
+            protected @Nullable JComponent createCenterPanel() {
+                return processor.getComponent();
+            }
+        };
+        Disposer.register(dialog.getDisposable(), processor.getDisposable());
+        dialog.setModal(false);
+        dialog.show();
+    }
+
+    private @NotNull DiffRequestProducer createProducer(@NotNull Change change,
+                                                        @NotNull String relPath,
+                                                        boolean includeWorkingTree) {
+        return new DiffRequestProducer() {
+            @Override
+            public String getName() {
+                return relPath;
+            }
+
+            @Override
+            public DiffRequest process(@NotNull UserDataHolder context, @NotNull ProgressIndicator indicator)
+                    throws DiffRequestProducerException {
+                try {
+                    DiffRequest request = createHighlightedRequest(change, includeWorkingTree, indicator);
+                    if (request == null) {
+                        throw new DiffRequestProducerException("No diff available for " + relPath);
+                    }
+                    return request;
+                } catch (ProcessCanceledException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new DiffRequestProducerException(e);
+                }
+            }
+        };
+    }
+
+    private void openDiffChainWindow(@Nullable Change anchor) {
+        if (mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY || mySnapshot.changes.isEmpty()) {
+            return;
+        }
+        boolean includeWorkingTree = mySnapshot.includeWorkingTree;
+        List<DiffRequestProducer> producers = new ArrayList<>();
+        int selectedIndex = 0;
+        for (Change change : mySnapshot.changes) {
+            String relPath = BaseDiffService.getChangePath(change, mySnapshot.repoPath);
+            DiffRequestProducer producer = createProducer(change, relPath, includeWorkingTree);
+            if (anchor != null && anchor == change) {
+                selectedIndex = producers.size();
+            }
+            producers.add(producer);
+        }
+        if (producers.isEmpty()) {
+            return;
+        }
+        DiffManager.getInstance().showDiff(myProject, SimpleDiffRequestChain.fromProducers(producers, selectedIndex),
+                DiffDialogHints.DEFAULT);
+    }
+
+    /**
+     * Creating a Document touches editor internals, so do it on the EDT. Registering the change
+     * listener in the same block also avoids a background-thread threading assertion.
+     */
+    private @NotNull DocumentContent createEditableContent(@NotNull String text,
+                                                          @NotNull FileType fileType,
+                                                          @NotNull VirtualFile file) {
+        AtomicReference<DocumentContent> result = new AtomicReference<>();
+        Runnable create = () -> {
+            if (myDisposed) {
+                return;
+            }
+            DocumentContent content = DiffContentFactory.getInstance().createEditable(myProject, text, fileType);
+            result.set(content);
+            attachEditableListener(content.getDocument(), file);
+        };
+        if (ApplicationManager.getApplication().isDispatchThread()) {
+            create.run();
+        } else {
+            ApplicationManager.getApplication().invokeAndWait(create, ModalityState.any());
+        }
+        DocumentContent content = result.get();
+        if (content == null) {
+            // Panel disposed while the request was being built; fall back to a read-only content.
+            return DiffContentFactory.getInstance().create(myProject, text, fileType);
+        }
+        return content;
+    }
+
+    private void attachEditableListener(@NotNull Document document, @NotNull VirtualFile file) {
+        LOG.info("Base Diff: attaching editor listener to " + file.getName());
+        document.addDocumentListener(new DocumentListener() {
+            @Override
+            public void documentChanged(@NotNull com.intellij.openapi.editor.event.DocumentEvent event) {
+                if (myDisposed) {
+                    return;
+                }
+                LOG.info("Base Diff: editable document changed, file=" + file.getName());
+                myPendingEdits.put(file, document);
+                mySaveButton.setText("未保存…");
+                myEditableAlarm.cancelAllRequests();
+                myEditableAlarm.addRequest(() -> flushEditableDocuments(false), 900);
+            }
+        }, this);
+    }
+
+    /**
+     * Writes the edited diff documents back to their working-tree files. The right side is an
+     * in-memory document (to keep the diff viewer free of daemon error marks), so this is the
+     * persistence bridge for both direct edits and the {@code >>} revert action.
+     */
+    private void flushEditableDocuments(boolean manual) {
+        if (myDisposed || myPendingEdits.isEmpty()) {
+            if (manual) {
+                mySaveButton.setText("没有待保存修改");
+                resetSaveButtonLater();
+            }
+            return;
+        }
+        LOG.info("Base Diff: flushing " + myPendingEdits.size() + " edited document(s)");
+        Map<VirtualFile, Document> pending = new HashMap<>(myPendingEdits);
+        myPendingEdits.clear();
+        int saved = 0;
+        for (Map.Entry<VirtualFile, Document> entry : pending.entrySet()) {
+            VirtualFile file = entry.getKey();
+            Document document = entry.getValue();
+            if (!file.isValid() || file.isDirectory()) {
+                continue;
+            }
+            try {
+                String oldText = VfsUtilCore.loadText(file);
+                if (oldText.equals(document.getText())) {
+                    continue;
+                }
+            } catch (Exception ignored) {
+                // Fall through and write; the file may be new.
+            }
+            try {
+                String text = document.getText();
+                Document realDocument = FileDocumentManager.getInstance().getDocument(file);
+                WriteCommandAction.runWriteCommandAction(myProject, () -> {
+                    try {
+                        if (realDocument != null && realDocument != document) {
+                            // Keep an open editor in sync instead of writing under its feet.
+                            if (!text.equals(realDocument.getText())) {
+                                realDocument.setText(text);
+                            }
+                            FileDocumentManager.getInstance().saveDocument(realDocument);
+                        } else {
+                            file.setBinaryContent(text.getBytes(file.getCharset()));
+                        }
+                    } catch (Exception e) {
+                        LOG.warn("Base Diff: failed to save " + file.getPath(), e);
+                    }
+                });
+                saved++;
+            } catch (Exception e) {
+                LOG.warn("Base Diff: failed to save " + file.getPath(), e);
+            }
+        }
+        if (saved > 0) {
+            mySaveButton.setText("已保存 " + saved + " 个文件");
+        } else if (manual) {
+            mySaveButton.setText("没有待保存修改");
+        }
+        resetSaveButtonLater();
+    }
+
+    private void resetSaveButtonLater() {
+        Timer timer = new Timer(1800, e -> {
+            if (!myDisposed) {
+                mySaveButton.setText("保存修改");
+            }
+        });
+        timer.setRepeats(false);
+        timer.start();
+    }
+
+    private void saveWorkingTree() {
+        if (mySnapshot == null || !mySnapshot.includeWorkingTree) {
+            return;
+        }
+        flushEditableDocuments(true);
+    }
+
+    // ---------------------------------------------------------------- base commit picker
+
+    private void chooseBaseCommit() {
+        GitRepository repo = myService.getSelectedRepo();
+        if (repo == null) {
+            Messages.showInfoMessage(myProject, "没有检测到 Git 仓库", "Base Diff");
+            return;
+        }
+        BaseCommitPickerDialog dialog = new BaseCommitPickerDialog(myProject, repo, myService);
+        if (dialog.showAndGet()) {
+            String hash = dialog.getSelectedBase();
+            if (hash != null) {
+                myService.setBase(repo, hash);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private void reloadRepoCombo() {
+        List<GitRepository> repos = myService.getRepositories();
+        StringBuilder signatureBuilder = new StringBuilder();
+        for (GitRepository repo : repos) {
+            signatureBuilder.append(repo.getRoot().getPath())
+                    .append('|').append(myService.getBranchName(repo)).append(';');
+        }
+        String signature = signatureBuilder.toString();
+        if (signature.equals(myRepoSignature) && myRepoCombo.getItemCount() > 0) {
+            return;
+        }
+        myRepoSignature = signature;
+
+        myUpdatingUi = true;
+        try {
+            myRepoCombo.removeAllItems();
+            GitRepository selected = myService.getSelectedRepo();
+            for (GitRepository repo : repos) {
+                RepoItem item = new RepoItem(repo.getRoot().getPath(), myService.getBranchName(repo));
+                myRepoCombo.addItem(item);
+                if (selected != null && selected.getRoot().getPath().equals(item.path)) {
+                    myRepoCombo.setSelectedItem(item);
+                }
+            }
+        } finally {
+            myUpdatingUi = false;
+        }
+        myRepoCombo.setEnabled(myRepoCombo.getItemCount() > 0);
+    }
+
+    private @Nullable ChangeItem getSelectedItem() {
+        TreePath path = myTree.getSelectionPath();
+        if (path == null) {
+            return null;
+        }
+        Object userObject = ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject();
+        return userObject instanceof ChangeItem ? (ChangeItem) userObject : null;
+    }
+
+    private @Nullable String getSelectedPath() {
+        ChangeItem item = getSelectedItem();
+        return item == null ? null : item.relPath;
+    }
+
+    private void selectFirstLeaf() {
+        for (int row = 0; row < myTree.getRowCount(); row++) {
+            TreePath path = myTree.getPathForRow(row);
+            if (path == null) {
+                continue;
+            }
+            Object userObject = ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject();
+            if (userObject instanceof ChangeItem) {
+                myTree.setSelectionPath(path);
+                myTree.scrollPathToVisible(path);
+                return;
+            }
+        }
+    }
+
+    private void selectLeafByPath(@NotNull String relativePath) {
+        for (int row = 0; row < myTree.getRowCount(); row++) {
+            TreePath path = myTree.getPathForRow(row);
+            if (path == null) {
+                continue;
+            }
+            Object userObject = ((DefaultMutableTreeNode) path.getLastPathComponent()).getUserObject();
+            if (userObject instanceof ChangeItem && ((ChangeItem) userObject).relPath.equals(relativePath)) {
+                myTree.setSelectionPath(path);
+                myTree.scrollPathToVisible(path);
+                return;
+            }
+        }
+    }
+
+    private static @NotNull String parentPath(@NotNull String path) {
+        int index = path.lastIndexOf('/');
+        return index < 0 ? "" : path.substring(0, index);
+    }
+
+    private static @NotNull String truncate(@NotNull String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max - 1) + "…";
+    }
+
+    private static @NotNull String toHtml(@NotNull String message) {
+        String escaped = message.replace("&", "&amp;").replace("<br>", "\n")
+                .replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>");
+        return "<html><div style=\"text-align:center;color:gray;\">" + escaped + "</div></html>";
+    }
+
+    @Override
+    public void dispose() {
+        myDisposed = true;
+        myEditableAlarm.cancelAllRequests();
+        myFilterAlarm.cancelAllRequests();
+        myPendingEdits.clear();
+        myRequestCache.clear();
+    }
+
+    // ---------------------------------------------------------------- items
+
+    private static final class RepoItem {
+        final String path;
+        final String branch;
+
+        RepoItem(@NotNull String path, @NotNull String branch) {
+            this.path = path;
+            this.branch = branch;
+        }
+
+        @Override
+        public String toString() {
+            return new File(path).getName() + " (" + branch + ")";
+        }
+    }
+
+    private static final class DirNode {
+        final String path;
+        final String name;
+
+        DirNode(@NotNull String path, @NotNull String name) {
+            this.path = path;
+            this.name = name;
+        }
+    }
+
+    private static final class ChangeItem {
+        final Change change;
+        final String relPath;
+        final String name;
+        final BaseDiffService.LineStats stats;
+        final boolean fullPath;
+
+        ChangeItem(@NotNull Change change, @NotNull String relPath, @Nullable BaseDiffService.LineStats stats) {
+            this(change, relPath, stats, false);
+        }
+
+        ChangeItem(@NotNull Change change, @NotNull String relPath,
+                   @Nullable BaseDiffService.LineStats stats, boolean fullPath) {
+            this.change = change;
+            this.relPath = relPath;
+            int slash = relPath.lastIndexOf('/');
+            this.name = slash < 0 ? relPath : relPath.substring(slash + 1);
+            this.stats = stats;
+            this.fullPath = fullPath;
+        }
+    }
+
+    private static final class ChangeTreeRenderer extends ColoredTreeCellRenderer {
+        @Override
+        public void customizeCellRenderer(@NotNull JTree tree,
+                                          Object value,
+                                          boolean selected,
+                                          boolean expanded,
+                                          boolean leaf,
+                                          int row,
+                                          boolean hasFocus) {
+            if (!(value instanceof DefaultMutableTreeNode)) {
+                return;
+            }
+            Object userObject = ((DefaultMutableTreeNode) value).getUserObject();
+            if (userObject instanceof DirNode) {
+                DirNode dir = (DirNode) userObject;
+                setIcon(com.intellij.icons.AllIcons.Nodes.Folder);
+                append(dir.name, SimpleTextAttributes.REGULAR_ATTRIBUTES);
+            } else if (userObject instanceof ChangeItem) {
+                ChangeItem item = (ChangeItem) userObject;
+                java.awt.Color color = item.change.getFileStatus() == null ? null : item.change.getFileStatus().getColor();
+                SimpleTextAttributes statusAttributes = color == null
+                        ? SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES
+                        : new SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, color);
+                append(BaseDiffService.statusLetter(item.change.getFileStatus()) + "  ", statusAttributes);
+                append(item.fullPath ? item.relPath : item.name, SimpleTextAttributes.REGULAR_ATTRIBUTES);
+                if (item.stats != null && (item.stats.added > 0 || item.stats.deleted > 0)) {
+                    append("  +" + item.stats.added + " -" + item.stats.deleted,
+                            SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES);
+                }
+                setToolTipText(item.relPath);
+            }
+        }
+    }
+}

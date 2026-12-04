@@ -1,0 +1,50 @@
+<idea-plugin>
+    <id>com.zhaojian.basediff</id>
+    <name>Base Diff</name>
+    <version>1.1.0</version>
+    <vendor url="https://github.com/zhaojian">zhaojian</vendor>
+
+    <description><![CDATA[Base Diff shows the aggregated diff from any base commit to HEAD and keeps it up to date in Android Studio.
+        <p>以任意一次提交为基准，持续查看 <code>基点..HEAD</code> 的累计 diff。</p>
+        <p>解决内置 Git Log 对比的三处痛点：</p>
+        <ul>
+            <li>只需选定一个基点，不必每次勾选两个提交；</li>
+            <li>基点状态长期保存，切换工具窗、切换 tab、重启 IDE 都不丢失；</li>
+            <li>新提交到达后自动更新列表，同时保护你正在阅读的 diff 不被重置。</li>
+        </ul>
+        <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件，与内置 Compare Versions 一致。</p>]]></description>
+    <change-notes><![CDATA[
+        <ul>
+            <li>1.1.0：首次发布。基点选择（含分支点预设）、按仓库/分支持久化、新提交保位置刷新、文件过滤、内嵌 diff 与标准 Diff 窗口。</li>
+        </ul>
+    ]]></change-notes>
+
+    <idea-version since-build="262" until-build="262.*"/>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>Git4Idea</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="BaseDiff"
+                    anchor="right"
+                    icon="/icons/baseDiff.svg"
+                    factoryClass="com.zhaojian.basediff.ui.BaseDiffToolWindowFactory"/>
+        <projectService serviceImplementation="com.zhaojian.basediff.state.BaseDiffState"/>
+        <projectService serviceImplementation="com.zhaojian.basediff.BaseDiffService"/>
+    </extensions>
+
+    <actions>
+        <action id="BaseDiff.SetBaseCommit"
+                class="com.zhaojian.basediff.actions.SetBaseCommitAction"
+                text="以该提交为基点并对比"
+                description="将 Git Log 中选中的提交设为 Base Diff 基点，并打开工具窗对比">
+            <add-to-group group-id="Vcs.Log.ContextMenu" anchor="after" relative-to-action="Vcs.Log.CompareRevisions"/>
+        </action>
+        <action id="BaseDiff.Open"
+                class="com.zhaojian.basediff.actions.OpenBaseDiffAction"
+                text="Base Diff（以基点对比）"
+                description="打开 Base Diff 工具窗">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>
