@@ -186,6 +186,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Alarm myLiveAlarm;
     private final Alarm myMirrorAlarm;
     private final Alarm myStatusAlarm;
+    private final Alarm myCombinedScrollAlarm;
     private volatile Document myMirrorDocument;
     private volatile VirtualFile myMirrorFile;
     /** True while we copy a diff edit into the real file document, to stop the feedback loop. */
@@ -240,6 +241,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myMirrorAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myStatusAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myCombinedScrollAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         // Always open collapsed: restoring the expanded drawer caused a visible flash every time
         // the tool window was shown or restored from minimize.
         myDrawerExpanded = false;
@@ -1701,13 +1703,34 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         if (scroll >= 0 && scrollPane != null) {
-            // setBlocks lays the new blocks out on the next EDT pass; restore after it settles.
-            SwingUtilities.invokeLater(() -> SwingUtilities.invokeLater(() -> {
-                if (!myDisposed && scrollPane.getVerticalScrollBar() != null) {
-                    scrollPane.getVerticalScrollBar().setValue(scroll);
-                }
-            }));
+            restoreCombinedScroll(scrollPane, scroll, 0);
         }
+    }
+
+    /**
+     * setBlocks performs asynchronous block layout, so a single restore is immediately clamped to 0.
+     * Re-apply the target value after the EDT settles; retries stop once the value sticks.
+     */
+    private void restoreCombinedScroll(@NotNull JScrollPane scrollPane, int target, int attempt) {
+        if (myDisposed || attempt > 5) {
+            return;
+        }
+        myCombinedScrollAlarm.cancelAllRequests();
+        myCombinedScrollAlarm.addRequest(() -> {
+            if (myDisposed) {
+                return;
+            }
+            javax.swing.JScrollBar bar = scrollPane.getVerticalScrollBar();
+            if (bar == null) {
+                return;
+            }
+            if (bar.getValue() != target) {
+                bar.setValue(target);
+            }
+            // Keep retrying for a short while: the new blocks grow their preferred height after
+            // the first layout pass, and an early setValue is clamped to the old maximum.
+            restoreCombinedScroll(scrollPane, target, attempt + 1);
+        }, attempt == 0 ? 40 : 160);
     }
 
     private static @Nullable JScrollPane findScrollPane(@Nullable Component component) {
@@ -2092,6 +2115,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDrawerAlarm.cancelAllRequests();
         myMirrorAlarm.cancelAllRequests();
         myStatusAlarm.cancelAllRequests();
+        myCombinedScrollAlarm.cancelAllRequests();
         myPendingEdits.clear();
         myRequestCache.clear();
     }
