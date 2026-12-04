@@ -83,6 +83,7 @@ import javax.swing.JTree;
 import javax.swing.KeyStroke;
 import javax.swing.Timer;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
@@ -92,6 +93,9 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.FlowLayout;
 import java.awt.Component;
+import java.awt.KeyboardFocusManager;
+import java.awt.KeyEventDispatcher;
+import java.awt.event.InputEvent;
 import java.awt.Toolkit;
 import java.awt.event.AWTEventListener;
 import java.awt.AWTEvent;
@@ -149,6 +153,14 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Alarm myEditableAlarm;
     private final Alarm myFilterAlarm;
     private final Alarm myLiveAlarm;
+    /** Per-document undo/redo for the in-memory editable diff documents. */
+    private final Set<Document> myEditableDocuments = new HashSet<>();
+    private final Map<Document, VirtualFile> myEditableFiles = new HashMap<>();
+    private final Map<Document, java.util.Deque<UndoEdit>> myUndoStacks = new HashMap<>();
+    private final Map<Document, java.util.Deque<UndoEdit>> myRedoStacks = new HashMap<>();
+    private boolean myApplyingUndo;
+    private final KeyEventDispatcher myUndoKeyDispatcher = this::onUndoKey;
+    private static final int MAX_UNDO_EDITS = 200;
     /** Mouse back/forward within the tool window replay the visited-file history. */
     private final List<String> myNavHistory = new ArrayList<>();
     private int myNavIndex = -1;
@@ -228,6 +240,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         installListeners();
         Toolkit.getDefaultToolkit().addAWTEventListener(myMouseNavListener, AWTEvent.MOUSE_EVENT_MASK);
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(myUndoKeyDispatcher);
         myService.requestRefresh(true);
     }
 
@@ -699,6 +712,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         mySuppressEditableSave = true;
         try {
             WriteCommandAction.runWriteCommandAction(myProject, () -> replaceMinimalRange(target, latest));
+            clearUndoHistory(target);
             LOG.info("Base Diff: live-synced " + myLoadedPath);
         } catch (Exception e) {
             LOG.warn("Base Diff: live sync failed for " + myLoadedPath, e);
@@ -739,6 +753,113 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             updatedEnd++;
         }
         document.replaceString(prefix, currentEnd, updated.substring(prefix, updatedEnd));
+    }
+
+    private static final class UndoEdit {
+        final int offset;
+        final String oldText;
+        final String newText;
+
+        UndoEdit(int offset, @NotNull CharSequence oldText, @NotNull CharSequence newText) {
+            this.offset = offset;
+            this.oldText = oldText.toString();
+            this.newText = newText.toString();
+        }
+    }
+
+    private boolean onUndoKey(@NotNull KeyEvent event) {
+        if (myDisposed || event.getID() != KeyEvent.KEY_PRESSED || event.getKeyCode() != KeyEvent.VK_Z) {
+            return false;
+        }
+        int mask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        int modifiers = event.getModifiersEx();
+        if ((modifiers & mask) == 0) {
+            return false;
+        }
+        int allowed = mask | InputEvent.SHIFT_DOWN_MASK;
+        if ((modifiers & ~allowed) != 0) {
+            return false;
+        }
+        Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        if (focus == null) {
+            return false;
+        }
+        Document document = focusedEditableDocument(focus);
+        if (document == null) {
+            return false;
+        }
+        boolean redo = (modifiers & InputEvent.SHIFT_DOWN_MASK) != 0;
+        java.util.Deque<UndoEdit> from = redo ? myRedoStacks.get(document) : myUndoStacks.get(document);
+        if (from == null || from.isEmpty()) {
+            return false;
+        }
+        applyUndo(document, redo);
+        return true;
+    }
+
+    private @Nullable Document focusedEditableDocument(@NotNull Component focus) {
+        for (Document document : myEditableDocuments) {
+            for (com.intellij.openapi.editor.Editor editor : EditorFactory.getInstance().getEditors(document, myProject)) {
+                if (SwingUtilities.isDescendingFrom(focus, editor.getContentComponent())) {
+                    return document;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void recordUndo(@NotNull Document document,
+                             @NotNull com.intellij.openapi.editor.event.DocumentEvent event) {
+        if (myApplyingUndo || mySuppressEditableSave || myDisposed) {
+            return;
+        }
+        java.util.Deque<UndoEdit> stack = myUndoStacks.computeIfAbsent(document, key -> new java.util.ArrayDeque<>());
+        stack.addLast(new UndoEdit(event.getOffset(), event.getOldFragment(), event.getNewFragment()));
+        while (stack.size() > MAX_UNDO_EDITS) {
+            stack.removeFirst();
+        }
+        myRedoStacks.remove(document);
+    }
+
+    private void applyUndo(@NotNull Document document, boolean redo) {
+        java.util.Deque<UndoEdit> from = redo ? myRedoStacks.get(document) : myUndoStacks.get(document);
+        if (from == null || from.isEmpty()) {
+            return;
+        }
+        java.util.Deque<UndoEdit> to = redo
+                ? myUndoStacks.computeIfAbsent(document, key -> new java.util.ArrayDeque<>())
+                : myRedoStacks.computeIfAbsent(document, key -> new java.util.ArrayDeque<>());
+        UndoEdit edit = from.removeLast();
+        myApplyingUndo = true;
+        // Suppress the listeners while undoing, otherwise the live diff sync would immediately
+        // overwrite the reverted document with the still-edited file content.
+        mySuppressEditableSave = true;
+        try {
+            WriteCommandAction.runWriteCommandAction(myProject, () -> {
+                if (redo) {
+                    document.replaceString(edit.offset, edit.offset + edit.oldText.length(), edit.newText);
+                } else {
+                    document.replaceString(edit.offset, edit.offset + edit.newText.length(), edit.oldText);
+                }
+            });
+        } finally {
+            mySuppressEditableSave = false;
+            myApplyingUndo = false;
+        }
+        to.addLast(edit);
+
+        VirtualFile file = myEditableFiles.get(document);
+        if (file != null) {
+            myPendingEdits.put(file, document);
+            mySaveButton.setText("未保存…");
+            myEditableAlarm.cancelAllRequests();
+            myEditableAlarm.addRequest(() -> flushEditableDocuments(false), 900);
+        }
+    }
+
+    private void clearUndoHistory(@NotNull Document document) {
+        myUndoStacks.remove(document);
+        myRedoStacks.remove(document);
     }
 
     private void onGlobalMouse(@NotNull AWTEvent event) {
@@ -1221,9 +1342,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     private void attachEditableListener(@NotNull Document document, @NotNull VirtualFile file) {
         LOG.info("Base Diff: attaching editor listener to " + file.getName());
+        myEditableDocuments.add(document);
+        myEditableFiles.put(document, file);
         document.addDocumentListener(new DocumentListener() {
             @Override
             public void documentChanged(@NotNull com.intellij.openapi.editor.event.DocumentEvent event) {
+                recordUndo(document, event);
                 if (myDisposed || mySuppressEditableSave) {
                     return;
                 }
@@ -1403,6 +1527,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     public void dispose() {
         myDisposed = true;
         Toolkit.getDefaultToolkit().removeAWTEventListener(myMouseNavListener);
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myUndoKeyDispatcher);
         disposeCombined();
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
