@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.11.4</version>
+    <version>1.11.5</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.11.5：阅读位置写入项目状态，IDE 重启后首次加载直接回到上次文件，不再从第一个开始；仅「重新加载」清除记录。</li>
             <li>1.11.4：连续视图常驻位置：滚动条监听持续记录用户位置，重建/短暂清空/切分支后都恢复，不再只依赖一次性重试；导航优先于待执行的恢复。首次加载后除「重新加载」外不会回到第一个文件。</li>
             <li>1.11.3：修复偶发回到第一个文件：重建期间连续两次刷新不再读取已被清零的滚动条；滚动恢复重试延长到约 3.6 秒；视图短暂重建后按上一文件恢复，而不是从第一个开始。</li>
             <li>1.11.2：文件树过滤框右侧新增「定位」按钮，一键展开并选中连续滚动当前显示的文件；Alt+↑/↓ 改为基于当前显示文件导航。</li>

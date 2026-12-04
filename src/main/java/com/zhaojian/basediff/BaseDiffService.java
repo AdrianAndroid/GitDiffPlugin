@@ -365,6 +365,14 @@ public final class BaseDiffService implements Disposable {
         PropertiesComponent.getInstance().setValue(DRAWER_WIDTH_KEY, Math.max(240, Math.min(width, 900)), 360);
     }
 
+    public @Nullable String getLastFile(@NotNull String repoPath) {
+        return myState.getLastFile(repoPath);
+    }
+
+    public void setLastFile(@NotNull String repoPath, @Nullable String relativePath) {
+        myState.setLastFile(repoPath, relativePath);
+    }
+
     public boolean isSnapshotMode() {
         return mySnapshotMode;
     }

@@ -28,6 +28,8 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
         public Boolean fileDrawerExpanded;
         public Boolean fileDrawerPinned;
         public Integer fileDrawerWidth;
+        /** Last file shown in the continuous view, per repository root. */
+        public Map<String, String> lastFileByRepo = new LinkedHashMap<>();
     }
 
     public static final class RepoState {
@@ -185,5 +187,24 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
 
     public synchronized void setFileDrawerWidth(int width) {
         myState.fileDrawerWidth = Math.max(240, Math.min(width, 900));
+    }
+
+    public synchronized @Nullable String getLastFile(@NotNull String repoPath) {
+        if (myState.lastFileByRepo == null) {
+            return null;
+        }
+        String path = myState.lastFileByRepo.get(repoPath);
+        return path == null || path.isBlank() ? null : path;
+    }
+
+    public synchronized void setLastFile(@NotNull String repoPath, @Nullable String relativePath) {
+        if (myState.lastFileByRepo == null) {
+            myState.lastFileByRepo = new LinkedHashMap<>();
+        }
+        if (relativePath == null || relativePath.isBlank()) {
+            myState.lastFileByRepo.remove(repoPath);
+        } else {
+            myState.lastFileByRepo.put(repoPath, relativePath);
+        }
     }
 }

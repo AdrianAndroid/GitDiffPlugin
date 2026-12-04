@@ -158,6 +158,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final JBLabel myDrawerEmptyLabel;
     private final JPanel myFileDrawer;
     private final Alarm myDrawerAlarm;
+    private final Alarm myPositionAlarm;
     private JComponent myOverlayBody;
     private boolean myDrawerExpanded;
     private boolean myDrawerPinned;
@@ -250,6 +251,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myFilterAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myPositionAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myMirrorAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myStatusAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myCombinedScrollAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
@@ -1674,6 +1676,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myCombinedScrollAlarm.cancelAllRequests();
             myRestoringCombinedScroll = false;
             myCombinedScrollTarget = -1;
+            schedulePersistPosition();
         } catch (ReflectiveOperationException e) {
             LOG.warn("Base Diff: failed to scroll combined view to " + relativePath, e);
         }
@@ -1748,7 +1751,27 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         // disposeCombined records the current file for recovery; an explicit reload must forget it.
         myCombinedAnchorPath = null;
         myCombinedScrollTarget = -1;
+        if (mySnapshot != null && mySnapshot.repoPath != null) {
+            myService.setLastFile(mySnapshot.repoPath, null);
+        }
         ensureCombinedView();
+    }
+
+    /** Persist the reading position so a later IDE session can restore it. */
+    private void schedulePersistPosition() {
+        if (myDisposed) {
+            return;
+        }
+        myPositionAlarm.cancelAllRequests();
+        myPositionAlarm.addRequest(() -> {
+            if (myDisposed || mySnapshot == null || mySnapshot.repoPath == null) {
+                return;
+            }
+            String path = myCombinedAnchorPath;
+            if (path != null) {
+                myService.setLastFile(mySnapshot.repoPath, path);
+            }
+        }, 800);
     }
 
     /**
@@ -1759,6 +1782,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (myDisposed || mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY
                 || mySnapshot.changes.isEmpty() || myCombinedProcessor != null) {
             return;
+        }
+        if (myCombinedAnchorPath == null && myCombinedScrollTarget < 0) {
+            // A new IDE session: resume the file that was being read last time.
+            String saved = myService.getLastFile(mySnapshot.repoPath);
+            if (saved != null && containsItem(saved)) {
+                myCombinedAnchorPath = saved;
+            }
         }
         List<CombinedBlockProducer> blocks = createCombinedBlocks();
         if (blocks.isEmpty()) {
@@ -1809,6 +1839,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             String path = currentCombinedPath();
             if (path != null) {
                 myCombinedAnchorPath = path;
+                schedulePersistPosition();
             }
         });
     }
@@ -1951,6 +1982,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         String anchor = currentCombinedPath();
         if (anchor != null) {
             myCombinedAnchorPath = anchor;
+            schedulePersistPosition();
         }
         myRestoringCombinedScroll = false;
         myCombinedScrollAlarm.cancelAllRequests();
@@ -2306,6 +2338,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         Toolkit.getDefaultToolkit().removeAWTEventListener(myMouseNavListener);
         KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myUndoKeyDispatcher);
         disposeCombined();
+        if (myCombinedAnchorPath != null && mySnapshot != null && mySnapshot.repoPath != null) {
+            myService.setLastFile(mySnapshot.repoPath, myCombinedAnchorPath);
+        }
         KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myEscKeyDispatcher);
         if (myRootWindow != null) {
             myRootWindow.removeWindowStateListener(myWindowStateListener);
@@ -2318,6 +2353,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myMirrorAlarm.cancelAllRequests();
         myStatusAlarm.cancelAllRequests();
         myCombinedScrollAlarm.cancelAllRequests();
+        myPositionAlarm.cancelAllRequests();
         myPendingEdits.clear();
         myRequestCache.clear();
     }
