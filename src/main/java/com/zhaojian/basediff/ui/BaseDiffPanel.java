@@ -275,7 +275,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Map<String, BlameSource> myBlameTarget = new HashMap<>();
     private final Map<Editor, ContextMenuPopupHandler> myBlamePopupHandlers = new HashMap<>();
     private final Timer myBlameTimer;
-    private boolean myBlameEnabled = true;
+    private boolean myBlameEnabled;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -292,6 +292,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myPositionAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myBlameEnabled = myService.isShowBlame();
         myBlameTimer = new Timer(700, e -> scanBlameEditors());
         myBlameTimer.setRepeats(true);
         myMirrorAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
@@ -2073,6 +2074,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private void setBlameEnabled(boolean enabled) {
         LOG.info("Base Diff: blame display " + (enabled ? "enabled" : "disabled"));
         myBlameEnabled = enabled;
+        myService.setShowBlame(enabled);
         if (enabled) {
             myBlameFailed.clear();
             scanBlameEditors();

@@ -346,6 +346,7 @@ public final class BaseDiffService implements Disposable {
     }
 
     private static final String DRAWER_PINNED_KEY = "BaseDiff.fileDrawerPinned";
+    private static final String SHOW_BLAME_KEY = "BaseDiff.showBlame";
     private static final String DRAWER_WIDTH_KEY = "BaseDiff.fileDrawerWidth";
 
     public boolean isFileDrawerPinned() {
@@ -354,6 +355,14 @@ public final class BaseDiffService implements Disposable {
 
     public void setFileDrawerPinned(boolean pinned) {
         PropertiesComponent.getInstance().setValue(DRAWER_PINNED_KEY, pinned, false);
+    }
+
+    public boolean isShowBlame() {
+        return PropertiesComponent.getInstance().getBoolean(SHOW_BLAME_KEY, true);
+    }
+
+    public void setShowBlame(boolean show) {
+        PropertiesComponent.getInstance().setValue(SHOW_BLAME_KEY, show, true);
     }
 
     public int getFileDrawerWidth() {
