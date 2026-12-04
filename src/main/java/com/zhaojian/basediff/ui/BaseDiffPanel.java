@@ -14,8 +14,10 @@ import com.intellij.diff.requests.SimpleDiffRequest;
 import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.util.DiffUserDataKeys;
 import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
+import com.intellij.diff.tools.combined.BlockBounds;
 import com.intellij.diff.tools.combined.CombinedBlockId;
 import com.intellij.diff.tools.combined.CombinedBlockProducer;
+import com.intellij.diff.tools.combined.CombinedDiffBlocksPanel;
 import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
 import com.intellij.diff.tools.combined.CombinedDiffViewer;
 import com.intellij.diff.tools.combined.CombinedPathBlockId;
@@ -1694,23 +1696,65 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     /**
-     * The file currently shown at the top of the continuous view. Falls back to the tree selection
-     * when the platform does not report a current block.
+     * The file at the top of the continuous view. Reads the real viewport geometry: the platform's
+     * getCurrentBlockId() only tracks the selected block and stays stale after a plain scroll or a
+     * failed position restore, which made "定位" jump to the wrong file.
      */
     private @Nullable String currentCombinedPath() {
         if (myCombinedProcessor == null) {
             return null;
         }
         Object viewer = combinedViewer(myCombinedProcessor);
-        if (!(viewer instanceof CombinedDiffViewer combinedViewer)) {
-            return null;
-        }
-        CombinedBlockId blockId = combinedViewer.getCurrentBlockId();
-        if (blockId instanceof CombinedPathBlockId pathId) {
-            Object tag = pathId.getTag();
-            return tag == null ? null : String.valueOf(tag);
+        if (viewer instanceof CombinedDiffViewer combinedViewer) {
+            String visible = visibleCombinedPath(combinedViewer);
+            if (visible != null) {
+                return visible;
+            }
+            CombinedBlockId blockId = combinedViewer.getCurrentBlockId();
+            if (blockId instanceof CombinedPathBlockId pathId) {
+                return tagOf(pathId);
+            }
         }
         return null;
+    }
+
+    private static @Nullable String visibleCombinedPath(@NotNull CombinedDiffViewer viewer) {
+        try {
+            java.lang.reflect.Field field = viewer.getClass().getDeclaredField("blocksPanel");
+            field.setAccessible(true);
+            if (!(field.get(viewer) instanceof CombinedDiffBlocksPanel blocksPanel)) {
+                return null;
+            }
+            int top = blocksPanel.getVisibleRect().y;
+            BlockBounds best = null;
+            BlockBounds last = null;
+            for (BlockBounds bounds : blocksPanel.getBlockBounds()) {
+                last = bounds;
+                if (bounds.getMinY() <= top && top < bounds.getMaxY()) {
+                    best = bounds;
+                    break;
+                }
+                if (bounds.getMinY() > top) {
+                    best = bounds;
+                    break;
+                }
+            }
+            if (best == null) {
+                best = last;
+            }
+            if (best == null) {
+                return null;
+            }
+            return best.getBlockId() instanceof CombinedPathBlockId pathId ? tagOf(pathId) : null;
+        } catch (ReflectiveOperationException e) {
+            LOG.warn("Base Diff: blocks panel unavailable", e);
+            return null;
+        }
+    }
+
+    private static @Nullable String tagOf(@NotNull CombinedPathBlockId pathId) {
+        Object tag = pathId.getTag();
+        return tag == null ? null : String.valueOf(tag);
     }
 
     /**
