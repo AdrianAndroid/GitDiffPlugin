@@ -13,6 +13,7 @@ import com.intellij.diff.requests.DiffRequest;
 import com.intellij.diff.requests.SimpleDiffRequest;
 import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.util.DiffUserDataKeys;
+import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
 import com.intellij.diff.tools.combined.CombinedBlockProducer;
 import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
 import com.intellij.diff.tools.combined.CombinedPathBlockId;
@@ -29,7 +30,6 @@ import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComboBox;
-import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.util.UserDataHolder;
 import com.intellij.openapi.util.UserDataHolderBase;
@@ -65,6 +65,9 @@ import org.jetbrains.annotations.Nullable;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JCheckBoxMenuItem;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
@@ -109,16 +112,17 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     private static final String CARD_DIFF = "diff";
     private static final String CARD_PLACEHOLDER = "placeholder";
+    private static final String CARD_COMBINED = "combined";
 
     private final Project myProject;
     private final BaseDiffService myService;
 
     private final JComboBox<RepoItem> myRepoCombo;
     private final JButton myBaseButton;
-    private final JButton myRefreshButton;
-    private final JCheckBox mySnapshotCheck;
+    private final JCheckBoxMenuItem mySnapshotCheck;
     private final JCheckBox myWorkingTreeCheck;
     private final JButton mySaveButton;
+    private final JButton myMoreButton;
     private final JButton myAllFilesButton;
     private final JPanel myBanner;
     private final JBLabel myBannerLabel;
@@ -145,6 +149,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private List<ChangeItem> myFilteredItems = List.of();
     private BaseDiffService.Snapshot mySnapshot;
     private String myLoadedPath;
+    private CombinedDiffComponentProcessor myCombinedProcessor;
     private String myRepoSignature;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
@@ -160,9 +165,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myRepoCombo = new ComboBox<>();
         myRepoCombo.setToolTipText("选择 Git 仓库");
         myBaseButton = new JButton("选择基点…");
-        myRefreshButton = new JButton("刷新");
-        mySnapshotCheck = new JCheckBox("快照");
+        mySnapshotCheck = new JCheckBoxMenuItem("快照模式");
         mySnapshotCheck.setToolTipText("勾选后不自动刷新，只有点击「刷新」才更新");
+        myMoreButton = new JButton("⋯");
+        myMoreButton.setToolTipText("更多操作");
         myWorkingTreeCheck = new JCheckBox("未提交");
         myWorkingTreeCheck.setToolTipText("对比基点与当前工作区：包含已暂存、未暂存和未跟踪文件；右侧可直接编辑");
         mySaveButton = new JButton("保存");
@@ -228,8 +234,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         right.setOpaque(false);
         right.add(mySaveButton);
         right.add(myAllFilesButton);
-        right.add(mySnapshotCheck);
-        right.add(myRefreshButton);
+        right.add(myMoreButton);
 
         bar.add(left, BorderLayout.WEST);
         bar.add(center, BorderLayout.CENTER);
@@ -267,7 +272,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
         });
         myBaseButton.addActionListener(e -> chooseBaseCommit());
-        myRefreshButton.addActionListener(e -> myService.requestRefresh(true));
         myUpdateButton.addActionListener(e -> myService.requestRefresh(true));
         mySnapshotCheck.addActionListener(e -> {
             myService.setSnapshotMode(mySnapshotCheck.isSelected());
@@ -282,6 +286,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         });
         mySaveButton.addActionListener(e -> saveWorkingTree());
         myAllFilesButton.addActionListener(e -> openAllFilesInOneDiffView());
+        JPopupMenu moreMenu = new JPopupMenu();
+        moreMenu.add(mySnapshotCheck);
+        moreMenu.addSeparator();
+        JMenuItem refreshItem = new JMenuItem("刷新");
+        refreshItem.addActionListener(e -> myService.requestRefresh(true));
+        moreMenu.add(refreshItem);
+        myMoreButton.addActionListener(e -> moreMenu.show(myMoreButton, 0, myMoreButton.getHeight()));
         myFilterField.getDocument().addDocumentListener(new DocumentAdapter() {
             @Override
             protected void textChanged(@NotNull DocumentEvent event) {
@@ -336,6 +347,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         mySnapshot = snapshot;
         if (snapshot.manual) {
             myRequestCache.clear();
+            if (myCombinedProcessor != null) {
+                disposeCombined();
+            }
         }
         reloadRepoCombo();
         updateHeader(snapshot);
@@ -519,6 +533,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     // ---------------------------------------------------------------- diff loading
 
     private void maybeLoadDiff(@NotNull ChangeItem item, boolean force) {
+        if (myCombinedProcessor != null) {
+            // The continuous all-files view stays until the user explicitly switches back.
+            return;
+        }
         if (!force && item.relPath.equals(myLoadedPath)) {
             return;
         }
@@ -526,6 +544,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void loadDiffAsync(@NotNull ChangeItem item) {
+        disposeCombined();
         DiffRequest cached = myRequestCache.get(item.relPath);
         if (cached != null && myDiffPanel != null) {
             myDiffCards.show(myDiffHolder, CARD_DIFF);
@@ -587,6 +606,38 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
      * false "unresolved symbol" errors on historical content. Without a highlight file the platform
      * creates a syntax-only highlighter, which is exactly what a diff preview needs.
      */
+    /**
+     * ArkTS (.ets) is registered by DevEco's own file type, but a diff request can occasionally fall
+     * back to PlainText. Resolve by language ID as well, and only set LANGUAGE when the platform
+     * actually has a syntax highlighter, otherwise let DiffUtil's FileType branch handle it.
+     */
+    private @Nullable Language resolveLanguage(@NotNull FileType fileType, @NotNull String fileName) {
+        Language language = fileType instanceof LanguageFileType ? ((LanguageFileType) fileType).getLanguage() : null;
+        if (language == null) {
+            String lower = fileName.toLowerCase(Locale.ROOT);
+            String id = lower.endsWith(".ets") ? "ExtendTypeScript"
+                    : lower.endsWith(".hml") ? "Hml"
+                    : lower.endsWith(".ts") ? "TypeScript"
+                    : lower.endsWith(".js") ? "JavaScript" : null;
+            if (id != null) {
+                language = Language.findLanguageByID(id);
+            }
+        }
+        if (language == null) {
+            return null;
+        }
+        try {
+            if (SyntaxHighlighterFactory.getSyntaxHighlighter(language, myProject, null) == null) {
+                LOG.info("Base Diff: no syntax highlighter for language " + language.getID() + ", using file type");
+                return null;
+            }
+        } catch (Exception e) {
+            LOG.info("Base Diff: syntax highlighter lookup failed for " + language.getID(), e);
+            return null;
+        }
+        return language;
+    }
+
     private @Nullable DiffRequest createHighlightedRequest(@NotNull Change change,
                                                           boolean includeWorkingTree,
                                                           @NotNull ProgressIndicator indicator) throws Exception {
@@ -613,7 +664,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return producer == null ? null : producer.process(new UserDataHolderBase(), indicator);
         }
 
-        Language language = fileType instanceof LanguageFileType ? ((LanguageFileType) fileType).getLanguage() : null;
+        Language language = resolveLanguage(fileType, afterName);
         DiffContent left = before == null
                 ? DiffContentFactory.getInstance().createEmpty()
                 : DiffContentFactory.getInstance().create(myProject, beforeText, fileType);
@@ -688,6 +739,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void clearDiff(@NotNull String message) {
+        disposeCombined();
         myLoadedPath = null;
         myPlaceholder.setText(toHtml(message));
         myDiffCards.show(myDiffHolder, CARD_PLACEHOLDER);
@@ -706,7 +758,18 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
      * single scrollable window instead of one diff at a time. Producers stay lazy, so only the
      * blocks the viewer preloads are actually read from Git.
      */
+    /** Toggle the embedded "all files, keep scrolling" view. */
     private void openAllFilesInOneDiffView() {
+        if (myCombinedProcessor != null) {
+            disposeCombined();
+            ChangeItem selected = getSelectedItem();
+            if (selected != null) {
+                loadDiffAsync(selected);
+            } else {
+                clearDiff("选择左侧文件查看 diff");
+            }
+            return;
+        }
         if (mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY || mySnapshot.changes.isEmpty()) {
             return;
         }
@@ -729,27 +792,32 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
 
         CombinedDiffManagerImpl manager = new CombinedDiffManagerImpl(myProject);
-        final CombinedDiffComponentProcessor processor = createCombinedProcessor(manager);
+        CombinedDiffComponentProcessor processor = createCombinedProcessor(manager);
         if (processor == null) {
             return;
         }
         processor.setBlocks(blocks);
+        myCombinedProcessor = processor;
+        myDiffHolder.add(processor.getComponent(), CARD_COMBINED);
+        myDiffCards.show(myDiffHolder, CARD_COMBINED);
+        myLoadedPath = null;
+        myAllFilesButton.setText("单文件");
+        myAllFilesButton.setToolTipText("切回单文件 diff（当前为全部文件连续滚动）");
+    }
 
-        DialogWrapper dialog = new DialogWrapper(myProject, false) {
-            {
-                setTitle("Base Diff · 全部文件同屏");
-                setSize(1560, 1000);
-                init();
-            }
-
-            @Override
-            protected @Nullable JComponent createCenterPanel() {
-                return processor.getComponent();
-            }
-        };
-        Disposer.register(dialog.getDisposable(), processor.getDisposable());
-        dialog.setModal(false);
-        dialog.show();
+    private void disposeCombined() {
+        if (myCombinedProcessor == null) {
+            return;
+        }
+        try {
+            myDiffHolder.remove(myCombinedProcessor.getComponent());
+            Disposer.dispose(myCombinedProcessor.getDisposable());
+        } catch (Exception e) {
+            LOG.warn("Base Diff: failed to dispose combined viewer", e);
+        }
+        myCombinedProcessor = null;
+        myAllFilesButton.setText("同屏");
+        myAllFilesButton.setToolTipText("在一个可滚动视图中连续查看所有文件（Show All Files In One Diff View）");
     }
 
     /**
@@ -1061,6 +1129,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     @Override
     public void dispose() {
         myDisposed = true;
+        disposeCombined();
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
         myPendingEdits.clear();

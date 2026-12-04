@@ -30,10 +30,10 @@ diff 渲染、标准 Diff 窗口、文件状态图标全部复用 IntelliJ 平�
 - **Git Log 右键**：选中单个提交 →「以该提交为基点并对比」
 - **工具窗 Base Diff**：仓库选择、基点选择（可搜索提交 / 输入 hash、tag、分支 / 分支点预设 / 上次基点）
 - **文件树**：按目录分组，显示 M/A/D 状态与 `+/-` 行数，支持路径过滤；超过 400 个文件自动切为扁平列表，避免展开卡顿
-- **内嵌 diff**：平台 `DiffRequestPanel`，带代码语法高亮；双击文件可打开标准 Diff 窗口（并排/统一、忽略空白、前后文件导航等全部可用）
+- **内嵌 diff**：平台 `DiffRequestPanel`，带代码语法高亮（ArkTS `.ets` 额外按 `ExtendTypeScript` 语言回退）；双击文件可打开标准 Diff 窗口（并排/统一、忽略空白、前后文件导航等全部可用）
 - **工作区模式**：勾选「未提交」后对比基点与当前工作区，包含已暂存、未暂存和未跟踪文件；右侧可直接编辑，左侧 `>>` 可回退单处改动，编辑/回退约 1 秒后自动写回文件（也可点「保存」立即写回）
-- **全部同屏**：「同屏」按钮使用平台 `CombinedDiffViewer`，在一个可滚动窗口中展示所有文件（Show All Files In One Diff View），块内容按需懒加载
-- **紧凑界面**：顶栏单行布局、无横幅占位，diff 区默认占 73% 宽度
+- **全部同屏 / 连续下滑**：「同屏」按钮直接在工具窗内切换为平台 `CombinedDiffViewer`，所有文件按块连续向下滚动，块内容按需懒加载；再次点击回到单文件
+- **紧凑界面**：顶栏单行布局，快照/刷新收进「⋯」二级菜单，无横幅占位，diff 区默认占 73% 宽度
 - **刷新保护**：新提交到达时更新列表和「N 个提交」提示，但当前 diff 与阅读位置保持不变；点击「刷新」或勾选「快照」完全手动
 - **性能**：过滤输入 150ms 防抖、已加载 diff 使用 24 项 LRU 缓存、大变更集扁平化、超大文件不创建可编辑文档
 - **失效检测**：基点被 rebase/amend/GC 回收时显示明确提示并引导重新选择
@@ -53,7 +53,7 @@ diff 渲染、标准 Diff 窗口、文件状态图标全部复用 IntelliJ 平�
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.2.0.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.3.0.zip`
 
 ## 安装
 
@@ -82,7 +82,7 @@ DevEco Studio 同样在 Settings → Plugins → Install Plugin from Disk… 选
 - Plugin Verifier 1.411 指向本机 Android Studio 2026.2.2：**Compatible**（可动态启用/禁用）
 - Plugin Verifier 1.411 指向本机 DevEco Studio 26.0.0.851（Platform 261）：**Compatible**
 - 已在真实 AS 中走查：基点选择、文件树与行统计、内嵌 side-by-side diff（含语法高亮）、切换基点、持久化重启恢复、基点=HEAD 边界、工作区模式（未跟踪文件、右侧编辑、`>>` 自动写回）
-- 1.2.0 通用产物：Java 21 字节码、`since-build=261`、`until-build=262.*`，同屏工厂方法用反射兼容 261/262；已用 DevEco 自带类路径编译通过并在 DevEco 261 上通过 Plugin Verifier，但未抢占 IDE 焦点做 DevEco 视觉走查
+- 1.3.0：ArkTS/.ets 语言回退、全部文件改为工具窗内连续滚动、顶栏收进二级菜单；1.2.0 通用产物：Java 21 字节码、`since-build=261`、`until-build=262.*`，同屏工厂方法用反射兼容 261/262；已用 DevEco 自带类路径编译通过并在 DevEco 261 上通过 Plugin Verifier，但未抢占 IDE 焦点做 DevEco 视觉走查
 - 验收明细见[需求归档](docs/01-需求归档.md#6-验收标准与实测结果)；踩坑与验证方法见[经验总结](docs/02-经验总结.md)
 
 ## 开发
