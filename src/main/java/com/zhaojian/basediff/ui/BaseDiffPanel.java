@@ -39,9 +39,17 @@ import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.vfs.VfsUtilCore;
+import com.intellij.openapi.vfs.VirtualFileManager;
+import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent;
+import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent;
+import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent;
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
+import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vcs.FilePath;
 import com.intellij.openapi.vcs.changes.Change;
@@ -55,6 +63,7 @@ import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextField;
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.util.Alarm;
 import com.intellij.util.ui.JBUI;
 import com.intellij.openapi.vcs.changes.actions.diff.CombinedDiffManagerImpl;
@@ -93,9 +102,11 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -136,6 +147,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     private final Alarm myEditableAlarm;
     private final Alarm myFilterAlarm;
+    private final Alarm myLiveAlarm;
+    /** Set while we push an external file change into an editable diff document, to avoid writing it back. */
+    private volatile boolean mySuppressEditableSave;
     private final Map<VirtualFile, Document> myPendingEdits = new ConcurrentHashMap<>();
     /** Small LRU of already-built requests; avoids re-reading Git blobs when switching files. */
     private final Map<String, DiffRequest> myRequestCache = new java.util.LinkedHashMap<>(16, 0.75f, true) {
@@ -147,6 +161,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     private List<ChangeItem> myAllItems = List.of();
     private List<ChangeItem> myFilteredItems = List.of();
+    /** Paths currently present in the diff; live updates only listen for these files. */
+    private volatile Set<String> myChangedPaths = Set.of();
     private BaseDiffService.Snapshot mySnapshot;
     private String myLoadedPath;
     private CombinedDiffComponentProcessor myCombinedProcessor;
@@ -161,6 +177,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myService = project.getService(BaseDiffService.class);
         myEditableAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myFilterAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
 
         myRepoCombo = new ComboBox<>();
         myRepoCombo.setToolTipText("选择 Git 仓库");
@@ -339,6 +356,44 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 onSnapshot(snapshot);
             }
         });
+
+        // Working-tree diffs must follow both saved VFS changes and unsaved editor documents.
+        ApplicationManager.getApplication().getMessageBus().connect(this).subscribe(
+                VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
+                    @Override
+                    public void after(@NotNull List<? extends VFileEvent> events) {
+                        if (!myService.isIncludeWorkingTree()) {
+                            return;
+                        }
+                        for (VFileEvent event : events) {
+                            if (event instanceof VFileContentChangeEvent
+                                    || event instanceof VFileCreateEvent
+                                    || event instanceof VFileDeleteEvent
+                                    || event instanceof VFileMoveEvent) {
+                                if (isFileInSelectedRepo(event.getFile())) {
+                                    scheduleLiveDiffUpdate();
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                });
+        EditorFactory.getInstance().getEventMulticaster().addDocumentListener(
+                new DocumentListener() {
+                    @Override
+                    public void documentChanged(@NotNull com.intellij.openapi.editor.event.DocumentEvent event) {
+                        if (myDisposed || mySuppressEditableSave || !myService.isIncludeWorkingTree()) {
+                            return;
+                        }
+                        Document document = event.getDocument();
+                        VirtualFile file = ApplicationManager.getApplication().runReadAction(
+                                (com.intellij.openapi.util.Computable<VirtualFile>)
+                                        () -> FileDocumentManager.getInstance().getFile(document));
+                        if (file != null && isFileInSelectedRepo(file)) {
+                            scheduleLiveDiffUpdate();
+                        }
+                    }
+                }, this);
     }
 
     // ---------------------------------------------------------------- snapshot handling
@@ -364,10 +419,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         if (snapshot.status == BaseDiffService.Status.READY) {
             List<ChangeItem> items = new ArrayList<>();
+            Set<String> changedPaths = new HashSet<>();
             for (Change change : snapshot.changes) {
                 String relative = BaseDiffService.getChangePath(change, snapshot.repoPath);
                 items.add(new ChangeItem(change, relative, snapshot.stats.get(relative)));
+                changedPaths.add(relative);
             }
+            myChangedPaths = changedPaths;
             myAllItems = items;
             applyFilter(keepPath, snapshot.manual);
             if (myAllItems.isEmpty()) {
@@ -377,6 +435,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         } else {
             myAllItems = List.of();
             myFilteredItems = List.of();
+            myChangedPaths = Set.of();
             mySuppressSelectionLoad = true;
             try {
                 myTree.setModel(new DefaultTreeModel(new DefaultMutableTreeNode()));
@@ -531,6 +590,90 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     // ---------------------------------------------------------------- diff loading
+
+    private boolean isFileInSelectedRepo(@Nullable VirtualFile file) {
+        if (file == null || mySnapshot == null || mySnapshot.repoPath == null) {
+            return false;
+        }
+        String path = file.getPath();
+        String root = mySnapshot.repoPath;
+        if (!path.equals(root) && !path.startsWith(root + "/")) {
+            return false;
+        }
+        String relative = path.length() == root.length() ? "" : path.substring(root.length() + 1);
+        return myChangedPaths.contains(relative);
+    }
+
+    private void scheduleLiveDiffUpdate() {
+        if (myDisposed) {
+            return;
+        }
+        myLiveAlarm.cancelAllRequests();
+        myLiveAlarm.addRequest(() -> {
+            if (myDisposed) {
+                return;
+            }
+            syncOpenDiffWithWorkingTree();
+            myService.requestRefresh(false);
+        }, 350);
+    }
+
+    /**
+     * Push the latest file/editor content into the already-open diff document. The viewer rediffs in
+     * place, so the selected file, scroll position and gutter actions stay usable.
+     */
+    private void syncOpenDiffWithWorkingTree() {
+        if (myCombinedProcessor != null || mySnapshot == null || !mySnapshot.includeWorkingTree
+                || myLoadedPath == null) {
+            return;
+        }
+        DiffRequest request = myRequestCache.get(myLoadedPath);
+        if (!(request instanceof ContentDiffRequest)) {
+            return;
+        }
+        List<DiffContent> contents = ((ContentDiffRequest) request).getContents();
+        if (contents.size() < 2 || !(contents.get(1) instanceof DocumentContent)) {
+            return;
+        }
+        Document target = ((DocumentContent) contents.get(1)).getDocument();
+        VirtualFile file = null;
+        for (Change change : mySnapshot.changes) {
+            if (myLoadedPath.equals(BaseDiffService.getChangePath(change, mySnapshot.repoPath))) {
+                ContentRevision after = change.getAfterRevision();
+                file = after == null ? null : after.getFile().getVirtualFile();
+                break;
+            }
+        }
+        final VirtualFile resolvedFile = file;
+        if (resolvedFile == null || !resolvedFile.isValid() || myPendingEdits.containsKey(resolvedFile)) {
+            return;
+        }
+        Document live = ApplicationManager.getApplication().runReadAction(
+                (com.intellij.openapi.util.Computable<Document>)
+                        () -> FileDocumentManager.getInstance().getDocument(resolvedFile));
+        String latest;
+        try {
+            if (live != null && FileDocumentManager.getInstance().isDocumentUnsaved(live)) {
+                latest = live.getText();
+            } else {
+                latest = VfsUtilCore.loadText(resolvedFile);
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (latest.equals(target.getText())) {
+            return;
+        }
+        mySuppressEditableSave = true;
+        try {
+            WriteCommandAction.runWriteCommandAction(myProject, () -> target.setText(latest));
+            LOG.info("Base Diff: live-synced " + myLoadedPath);
+        } catch (Exception e) {
+            LOG.warn("Base Diff: live sync failed for " + myLoadedPath, e);
+        } finally {
+            mySuppressEditableSave = false;
+        }
+    }
 
     private void maybeLoadDiff(@NotNull ChangeItem item, boolean force) {
         if (myCombinedProcessor != null) {
@@ -929,7 +1072,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         document.addDocumentListener(new DocumentListener() {
             @Override
             public void documentChanged(@NotNull com.intellij.openapi.editor.event.DocumentEvent event) {
-                if (myDisposed) {
+                if (myDisposed || mySuppressEditableSave) {
                     return;
                 }
                 LOG.info("Base Diff: editable document changed, file=" + file.getName());
@@ -1134,6 +1277,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         disposeCombined();
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
+        myLiveAlarm.cancelAllRequests();
         myPendingEdits.clear();
         myRequestCache.clear();
     }
