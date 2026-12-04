@@ -190,8 +190,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myMoreButton.setToolTipText("更多操作");
         mySaveButton = new JButton("保存");
         mySaveButton.setToolTipText("立即把右侧的编辑与 >> 回退写入工作区文件；编辑后约 1 秒也会自动写回");
-        myAllFilesButton = new JButton("同屏");
-        myAllFilesButton.setToolTipText("在一个 diff 窗口中同屏展示所有文件（Show All Files In One Diff View）");
+        myAllFilesButton = new JButton("连续滚动");
+        myAllFilesButton.setToolTipText("连续向下滚动查看所有文件（Show All Files In One Diff View）");
         myAllFilesButton.setEnabled(false);
         mySaveButton.setEnabled(false);
         myBanner = new JPanel(new BorderLayout());
@@ -1009,7 +1009,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             LOG.warn("Base Diff: failed to dispose combined viewer", e);
         }
         myCombinedProcessor = null;
-        myAllFilesButton.setText("同屏");
+        myAllFilesButton.setText("连续滚动");
         myAllFilesButton.setToolTipText("在一个可滚动视图中连续查看所有文件（Show All Files In One Diff View）");
     }
 
