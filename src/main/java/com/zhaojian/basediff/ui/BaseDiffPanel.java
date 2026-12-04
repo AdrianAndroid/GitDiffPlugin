@@ -17,6 +17,7 @@ import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
 import com.intellij.diff.tools.combined.BlockBounds;
 import com.intellij.diff.tools.combined.CombinedBlockId;
 import com.intellij.diff.tools.combined.CombinedBlockProducer;
+import com.intellij.diff.tools.combined.CombinedDiffBlock;
 import com.intellij.diff.tools.combined.CombinedDiffBlocksPanel;
 import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
 import com.intellij.diff.tools.combined.CombinedDiffViewer;
@@ -44,6 +45,9 @@ import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.EditorGutter;
+import com.intellij.openapi.editor.TextAnnotationGutterProvider;
+import com.intellij.openapi.editor.impl.EditorComponentImpl;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.command.WriteCommandAction;
@@ -58,7 +62,11 @@ import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vcs.FilePath;
 import com.intellij.openapi.vcs.changes.Change;
+import com.intellij.openapi.vcs.VcsException;
+import com.intellij.openapi.vcs.annotate.FileAnnotation;
+import com.intellij.openapi.vcs.annotate.LineAnnotationAspect;
 import com.intellij.openapi.vcs.changes.ContentRevision;
+import com.intellij.openapi.vcs.history.VcsRevisionNumber;
 import com.intellij.openapi.vcs.changes.actions.diff.ChangeDiffRequestProducer;
 import com.intellij.ui.ColoredTreeCellRenderer;
 import com.intellij.ui.DocumentAdapter;
@@ -74,6 +82,7 @@ import com.intellij.util.Alarm;
 import com.intellij.util.ui.JBUI;
 import com.intellij.openapi.vcs.changes.actions.diff.CombinedDiffManagerImpl;
 import com.zhaojian.basediff.BaseDiffService;
+import git4idea.annotate.GitAnnotationProvider;
 import git4idea.repo.GitRepository;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -125,6 +134,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -241,6 +251,16 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private String myCombinedAnchorPath;
     /** True while setBlocks/recovery is moving the scrollbar programmatically. */
     private boolean myRestoringCombinedScroll;
+
+    // ---- inline Git blame columns (date / author) shown in the middle gutter of side-by-side blocks
+    private final Map<String, FileAnnotation> myBlameAnnotations = new HashMap<>();
+    private final Set<String> myBlameLoading = new HashSet<>();
+    private final Set<String> myBlameFailed = new HashSet<>();
+    private final Map<Editor, BlameAttachment> myBlameProviders = new LinkedHashMap<>();
+    private final Map<String, BlameSource> myBlameBase = new HashMap<>();
+    private final Map<String, BlameSource> myBlameTarget = new HashMap<>();
+    private final Timer myBlameTimer;
+    private boolean myBlameEnabled = true;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -254,6 +274,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myPositionAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myBlameTimer = new Timer(700, e -> scanBlameEditors());
+        myBlameTimer.setRepeats(true);
         myMirrorAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myStatusAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myCombinedScrollAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
@@ -658,6 +680,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myMoreButton.addActionListener(e -> {
             JPopupMenu moreMenu = new JPopupMenu();
             moreMenu.add(mySnapshotCheck);
+            JCheckBoxMenuItem blameItem = new JCheckBoxMenuItem("显示 Git Blame 日期/作者", myBlameEnabled);
+            blameItem.setToolTipText("在左右 diff 中间显示每行最后修改日期与作者，与 IDE 自带的 Git 注解一致");
+            blameItem.addActionListener(a -> setBlameEnabled(blameItem.isSelected()));
+            moreMenu.add(blameItem);
             moreMenu.addSeparator();
             JMenuItem refreshItem = new JMenuItem("刷新");
             refreshItem.addActionListener(a -> myService.requestRefresh(true));
@@ -807,6 +833,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
             myChangedPaths = changedPaths;
             myAllItems = items;
+            rebuildBlameSources(snapshot);
             String pendingFile = myService.consumePendingFilePath();
             if (pendingFile != null) {
                 myPendingExternalDrawerOpen = true;
@@ -1684,6 +1711,356 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
     }
 
+    // ---------------------------------------------------------------- inline Git blame
+
+    /** Content revision behind one side of a block, used to compute its blame. */
+    private static final class BlameSource {
+        final FilePath path;
+        final VcsRevisionNumber revision;
+        final VirtualFile file;
+        final boolean working;
+
+        BlameSource(@Nullable FilePath path, @Nullable VcsRevisionNumber revision,
+                    @Nullable VirtualFile file, boolean working) {
+            this.path = path;
+            this.revision = revision;
+            this.file = file;
+            this.working = working;
+        }
+    }
+
+    private static final class BlameAttachment {
+        final String key;
+        final boolean working;
+        final List<TextAnnotationGutterProvider> providers;
+
+        BlameAttachment(@NotNull String key, boolean working,
+                        @NotNull List<TextAnnotationGutterProvider> providers) {
+            this.key = key;
+            this.working = working;
+            this.providers = providers;
+        }
+    }
+
+    /**
+     * Show the same per-line date/author columns as the IDE's built-in Git annotations: the platform
+     * exposes blame through FileAnnotation aspects, which we install into the two diff editors'
+     * gutters. Only side-by-side blocks (two editors) are annotated to avoid guessing the order of
+     * unified diff lines.
+     */
+    private void scanBlameEditors() {
+        if (myDisposed || !myBlameEnabled || myCombinedProcessor == null) {
+            return;
+        }
+        Object viewer = combinedViewer(myCombinedProcessor);
+        if (!(viewer instanceof CombinedDiffViewer combinedViewer)) {
+            return;
+        }
+        Map<?, ?> blocks = diffBlocks(combinedViewer);
+        if (blocks == null) {
+            return;
+        }
+        myBlameProviders.keySet().removeIf(Editor::isDisposed);
+        for (Map.Entry<?, ?> entry : blocks.entrySet()) {
+            if (!(entry.getKey() instanceof CombinedPathBlockId pathId)) {
+                continue;
+            }
+            String path = tagOf(pathId);
+            if (path == null || !(entry.getValue() instanceof CombinedDiffBlock<?> block)) {
+                continue;
+            }
+            List<Editor> editors = new ArrayList<>();
+            collectBlameEditors(block.getBody(), editors);
+            if (editors.size() < 2) {
+                continue;
+            }
+            editors.sort(java.util.Comparator.comparingInt(e -> e.getContentComponent().getX()));
+            if (!editors.get(0).getContentComponent().isShowing()) {
+                continue;
+            }
+            attachBlame(editors.get(0), myBlameBase.get(path), "base");
+            attachBlame(editors.get(1), myBlameTarget.get(path), "target");
+        }
+    }
+
+    private static @Nullable Map<?, ?> diffBlocks(@NotNull CombinedDiffViewer viewer) {
+        try {
+            java.lang.reflect.Field field = viewer.getClass().getDeclaredField("diffBlocks");
+            field.setAccessible(true);
+            return field.get(viewer) instanceof Map<?, ?> map ? map : null;
+        } catch (ReflectiveOperationException e) {
+            LOG.warn("Base Diff: combined diff blocks unavailable", e);
+            return null;
+        }
+    }
+
+    private static void collectBlameEditors(@Nullable Component component, @NotNull List<Editor> out) {
+        if (component instanceof EditorComponentImpl editorComponent) {
+            Editor editor = editorComponent.getEditor();
+            if (!editor.isDisposed()) {
+                out.add(editor);
+            }
+            return;
+        }
+        if (component instanceof java.awt.Container container) {
+            for (Component child : container.getComponents()) {
+                collectBlameEditors(child, out);
+            }
+        }
+    }
+
+    private void attachBlame(@NotNull Editor editor, @Nullable BlameSource source, @NotNull String side) {
+        if (source == null || source.path == null || myBlameProviders.containsKey(editor)) {
+            return;
+        }
+        String key = blameKey(side, source);
+        if (myBlameFailed.contains(key)) {
+            return;
+        }
+        FileAnnotation annotation = myBlameAnnotations.get(key);
+        if (annotation == null) {
+            loadBlame(source, key);
+            return;
+        }
+        LineAnnotationAspect date = null;
+        LineAnnotationAspect author = null;
+        for (LineAnnotationAspect aspect : annotation.getAspects()) {
+            if (LineAnnotationAspect.DATE.equals(aspect.getId())) {
+                date = aspect;
+            } else if (LineAnnotationAspect.AUTHOR.equals(aspect.getId())) {
+                author = aspect;
+            }
+        }
+        if (date == null && author == null) {
+            return;
+        }
+        List<TextAnnotationGutterProvider> providers = new ArrayList<>();
+        if (date != null) {
+            providers.add(new AspectBlameProvider(annotation, date));
+        }
+        if (author != null) {
+            providers.add(new AspectBlameProvider(annotation, author));
+        }
+        EditorGutter gutter = editor.getGutter();
+        for (TextAnnotationGutterProvider provider : providers) {
+            gutter.registerTextAnnotation(provider);
+        }
+        myBlameProviders.put(editor, new BlameAttachment(key, source.working, providers));
+    }
+
+    private static @NotNull String blameKey(@NotNull String side, @NotNull BlameSource source) {
+        String revision = source.working ? "work" : source.revision == null ? "?" : source.revision.asString();
+        return side + '|' + source.path + '|' + revision;
+    }
+
+    private void loadBlame(@NotNull BlameSource source, @NotNull String key) {
+        if (!myBlameLoading.add(key)) {
+            return;
+        }
+        String path = source.path == null ? "" : source.path.getPath();
+        new Task.Backgroundable(myProject, "Git Blame: " + path, false) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                FileAnnotation annotation = null;
+                try {
+                    annotation = annotateBlame(source);
+                } catch (VcsException | RuntimeException e) {
+                    LOG.warn("Base Diff: git blame failed for " + path, e);
+                }
+                FileAnnotation result = annotation;
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    myBlameLoading.remove(key);
+                    if (myDisposed) {
+                        if (result != null) {
+                            result.close();
+                        }
+                        return;
+                    }
+                    if (result == null) {
+                        myBlameFailed.add(key);
+                    } else {
+                        FileAnnotation old = myBlameAnnotations.put(key, result);
+                        if (old != null) {
+                            old.close();
+                        }
+                    }
+                    scanBlameEditors();
+                }, ModalityState.any());
+            }
+        }.queue();
+    }
+
+    private @Nullable FileAnnotation annotateBlame(@NotNull BlameSource source) throws VcsException {
+        GitAnnotationProvider provider = new GitAnnotationProvider(myProject);
+        if (source.working && source.file != null) {
+            return provider.annotate(source.file);
+        }
+        if (source.revision != null && source.path != null) {
+            return provider.annotate(source.path, source.revision);
+        }
+        if (source.file != null) {
+            return provider.annotate(source.file);
+        }
+        return null;
+    }
+
+    private void rebuildBlameSources(@NotNull BaseDiffService.Snapshot snapshot) {
+        myBlameBase.clear();
+        myBlameTarget.clear();
+        if (snapshot.status != BaseDiffService.Status.READY) {
+            return;
+        }
+        for (Change change : snapshot.changes) {
+            String path = BaseDiffService.getChangePath(change, snapshot.repoPath);
+            BlameSource before = blameSource(change.getBeforeRevision());
+            BlameSource after = blameSource(change.getAfterRevision());
+            if (before != null) {
+                myBlameBase.put(path, before);
+            }
+            if (after != null) {
+                myBlameTarget.put(path, after);
+            }
+        }
+    }
+
+    private static @Nullable BlameSource blameSource(@Nullable ContentRevision revision) {
+        if (revision == null) {
+            return null;
+        }
+        FilePath path = revision.getFile();
+        VirtualFile file = path == null ? null : path.getVirtualFile();
+        boolean working = revision.getClass().getSimpleName().contains("CurrentContentRevision");
+        VcsRevisionNumber number = null;
+        if (!working) {
+            try {
+                number = revision.getRevisionNumber();
+            } catch (RuntimeException ignored) {
+                // Some revisions cannot provide a number; fall back to the VirtualFile below.
+            }
+        }
+        if (path == null && file == null) {
+            return null;
+        }
+        return new BlameSource(path, number, file, working);
+    }
+
+    /** Recompute the target-side blame after file content changed. */
+    private void invalidateWorkingBlame() {
+        for (Map.Entry<Editor, BlameAttachment> entry : new ArrayList<>(myBlameProviders.entrySet())) {
+            BlameAttachment attachment = entry.getValue();
+            if (!attachment.working) {
+                continue;
+            }
+            Editor editor = entry.getKey();
+            if (!editor.isDisposed()) {
+                try {
+                    editor.getGutter().closeTextAnnotations(attachment.providers);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            myBlameProviders.remove(editor);
+        }
+        myBlameAnnotations.keySet().removeIf(key -> key.contains("|work|"));
+        myBlameLoading.removeIf(key -> key.contains("|work|"));
+        myBlameFailed.removeIf(key -> key.contains("|work|"));
+    }
+
+    private void closeBlameProviders() {
+        for (Map.Entry<Editor, BlameAttachment> entry : new ArrayList<>(myBlameProviders.entrySet())) {
+            Editor editor = entry.getKey();
+            if (editor.isDisposed()) {
+                continue;
+            }
+            try {
+                editor.getGutter().closeTextAnnotations(entry.getValue().providers);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        myBlameProviders.clear();
+    }
+
+    private void setBlameEnabled(boolean enabled) {
+        myBlameEnabled = enabled;
+        if (enabled) {
+            myBlameFailed.clear();
+            scanBlameEditors();
+        } else {
+            closeBlameProviders();
+        }
+    }
+
+    private static final class AspectBlameProvider implements TextAnnotationGutterProvider {
+        private final FileAnnotation annotation;
+        private final LineAnnotationAspect aspect;
+
+        AspectBlameProvider(@NotNull FileAnnotation annotation, @NotNull LineAnnotationAspect aspect) {
+            this.annotation = annotation;
+            this.aspect = aspect;
+        }
+
+        @Override
+        public @Nullable String getLineText(int line, @Nullable Editor editor) {
+            if (line < 0 || line >= annotation.getLineCount()) {
+                return "";
+            }
+            try {
+                return aspect.getValue(line);
+            } catch (RuntimeException e) {
+                return "";
+            }
+        }
+
+        @Override
+        public @Nullable String getToolTip(int line, @Nullable Editor editor) {
+            if (line < 0 || line >= annotation.getLineCount()) {
+                return null;
+            }
+            try {
+                return aspect.getTooltipText(line);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public com.intellij.openapi.editor.colors.EditorFontType getStyle(int line, @Nullable Editor editor) {
+            try {
+                return aspect.getStyle(line);
+            } catch (RuntimeException e) {
+                return com.intellij.openapi.editor.colors.EditorFontType.PLAIN;
+            }
+        }
+
+        @Override
+        public com.intellij.openapi.editor.colors.ColorKey getColor(int line, @Nullable Editor editor) {
+            try {
+                return aspect.getColor(line);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public java.awt.Color getBgColor(int line, @Nullable Editor editor) {
+            try {
+                return aspect.getBgColor(line);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public @NotNull List<com.intellij.openapi.actionSystem.AnAction> getPopupActions(int line,
+                                                                                       @Nullable Editor editor) {
+            return List.of();
+        }
+
+        @Override
+        public void gutterClosed() {
+            // The annotation itself is closed when the combined viewer is disposed.
+        }
+    }
+
     private static @Nullable Object combinedViewer(@NotNull CombinedDiffComponentProcessor processor) {
         try {
             java.lang.reflect.Field field = processor.getClass().getDeclaredField("combinedViewer");
@@ -1850,6 +2227,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDiffCards.show(myDiffHolder, CARD_COMBINED);
         myLoadedPath = null;
         installCombinedScrollTracking(processor);
+        myBlameTimer.restart();
+        scanBlameEditors();
         int target = myCombinedScrollTarget;
         if (target > 0) {
             JScrollPane pane = findScrollPane(processor.getComponent());
@@ -1936,6 +2315,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (anchor != null) {
             myCombinedAnchorPath = anchor;
         }
+        invalidateWorkingBlame();
         JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
         int scroll = -1;
         if (scrollPane != null && scrollPane.getVerticalScrollBar() != null) {
@@ -2036,6 +2416,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         } catch (Exception e) {
             LOG.warn("Base Diff: failed to dispose combined viewer", e);
         }
+        myBlameTimer.stop();
+        closeBlameProviders();
         myCombinedProcessor = null;
         myCombinedSignature = null;
         myAllFilesButton.setText("重新加载");
@@ -2398,6 +2780,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myStatusAlarm.cancelAllRequests();
         myCombinedScrollAlarm.cancelAllRequests();
         myPositionAlarm.cancelAllRequests();
+        myBlameTimer.stop();
         myPendingEdits.clear();
         myRequestCache.clear();
     }
