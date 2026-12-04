@@ -46,10 +46,18 @@ import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.actionSystem.ActionGroup;
+import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.EditorGutter;
 import com.intellij.openapi.editor.TextAnnotationGutterProvider;
+import com.intellij.openapi.editor.event.EditorMouseEvent;
+import com.intellij.openapi.editor.ex.EditorPopupHandler;
+import com.intellij.openapi.editor.impl.ContextMenuPopupHandler;
 import com.intellij.openapi.editor.impl.EditorComponentImpl;
+import com.intellij.openapi.editor.impl.EditorImpl;
+import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.command.WriteCommandAction;
@@ -265,6 +273,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Map<Editor, BlameAttachment> myBlameProviders = new LinkedHashMap<>();
     private final Map<String, BlameSource> myBlameBase = new HashMap<>();
     private final Map<String, BlameSource> myBlameTarget = new HashMap<>();
+    private final Map<Editor, ContextMenuPopupHandler> myBlamePopupHandlers = new HashMap<>();
     private final Timer myBlameTimer;
     private boolean myBlameEnabled = true;
     private boolean myUpdatingUi;
@@ -1791,11 +1800,69 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 continue;
             }
             editors.sort(java.util.Comparator.comparingInt(e -> e.getContentComponent().getX()));
+            installBlamePopupAction(editors.get(0));
+            installBlamePopupAction(editors.get(1));
             if (!editors.get(0).getContentComponent().isShowing()) {
                 continue;
             }
             attachBlame(editors.get(0), myBlameBase.get(path), "base");
             attachBlame(editors.get(1), myBlameTarget.get(path), "target");
+        }
+    }
+
+    /**
+     * The diff viewer installs its own right-click menu (collapse, whitespace, highlighting). Wrap
+     * that handler so the blame toggle is available where the other diff options are, instead of
+     * only in the tool-window ⋯ menu.
+     */
+    private void installBlamePopupAction(@NotNull Editor editor) {
+        if (!(editor instanceof EditorImpl impl) || myBlamePopupHandlers.containsKey(editor)) {
+            return;
+        }
+        List<EditorPopupHandler> handlers = new ArrayList<>(impl.getPopupHandlers());
+        List<ContextMenuPopupHandler> menus = new ArrayList<>();
+        for (EditorPopupHandler handler : handlers) {
+            if (handler instanceof ContextMenuPopupHandler menu && !myBlamePopupHandlers.containsValue(menu)) {
+                menus.add(menu);
+            }
+        }
+        if (menus.isEmpty()) {
+            return;
+        }
+        for (ContextMenuPopupHandler menu : menus) {
+            impl.uninstallPopupHandler(menu);
+        }
+        ContextMenuPopupHandler replacement = new ContextMenuPopupHandler() {
+            @Override
+            public @Nullable ActionGroup getActionGroup(@NotNull EditorMouseEvent event) {
+                DefaultActionGroup group = new DefaultActionGroup();
+                for (ContextMenuPopupHandler menu : menus) {
+                    ActionGroup original = menu.getActionGroup(event);
+                    if (original != null) {
+                        group.add(original);
+                    }
+                }
+                group.addSeparator();
+                group.add(new ToggleBlamePopupAction());
+                return group;
+            }
+        };
+        impl.installPopupHandler(replacement);
+        myBlamePopupHandlers.put(editor, replacement);
+        LOG.info("Base Diff: blame toggle added to diff context menu");
+    }
+
+    private final class ToggleBlamePopupAction extends DumbAwareAction {
+        @Override
+        public void actionPerformed(@NotNull AnActionEvent event) {
+            setBlameEnabled(!myBlameEnabled);
+        }
+
+        @Override
+        public void update(@NotNull AnActionEvent event) {
+            event.getPresentation().setText(myBlameEnabled
+                    ? "隐藏 Git Blame 日期/作者" : "显示 Git Blame 日期/作者");
+            event.getPresentation().setEnabled(myCombinedProcessor != null);
         }
     }
 
