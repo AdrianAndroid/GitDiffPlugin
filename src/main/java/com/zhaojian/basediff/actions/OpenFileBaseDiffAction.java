@@ -10,6 +10,8 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.openapi.vcs.FilePath;
+import com.intellij.openapi.vcs.VcsDataKeys;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
@@ -20,7 +22,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Editor context menu: open Base Diff for the current file.
+ * Editor / changes-view context menu: open Base Diff for the selected file.
  *
  * <p>The base/target branches are the ones already persisted for that repository and current branch,
  * so this entry point does not ask the user to choose anything.
@@ -30,15 +32,15 @@ public final class OpenFileBaseDiffAction extends DumbAwareAction {
     @Override
     public void actionPerformed(@NotNull AnActionEvent event) {
         Project project = event.getProject();
-        VirtualFile file = resolveFile(event);
-        if (project == null || file == null) {
+        String path = resolvePath(event);
+        if (project == null || path == null) {
             return;
         }
-        GitRepository repo = findRepository(project, file);
+        GitRepository repo = findRepository(project, path);
         if (repo == null) {
             return;
         }
-        String relativePath = FileUtil.getRelativePath(repo.getRoot().getPath(), file.getPath(), '/');
+        String relativePath = FileUtil.getRelativePath(repo.getRoot().getPath(), path, '/');
         if (relativePath == null) {
             return;
         }
@@ -53,27 +55,50 @@ public final class OpenFileBaseDiffAction extends DumbAwareAction {
     @Override
     public void update(@NotNull AnActionEvent event) {
         Project project = event.getProject();
-        VirtualFile file = resolveFile(event);
-        boolean enabled = project != null && file != null && findRepository(project, file) != null;
+        String path = resolvePath(event);
+        boolean enabled = project != null && path != null && findRepository(project, path) != null;
         event.getPresentation().setEnabledAndVisible(enabled);
     }
 
-    private static @Nullable VirtualFile resolveFile(@NotNull AnActionEvent event) {
+    /**
+     * The editor popup exposes CommonDataKeys.VIRTUAL_FILE; the commit/changes view exposes
+     * VcsDataKeys.VCS_VIRTUAL_FILE / FILE_PATH instead. Resolve all of them so the same action
+     * works in both places, including deleted files that only have a FilePath.
+     */
+    private static @Nullable String resolvePath(@NotNull AnActionEvent event) {
         VirtualFile file = event.getData(CommonDataKeys.VIRTUAL_FILE);
-        if (file != null) {
-            return file.isDirectory() ? null : file;
+        if (file == null) {
+            file = event.getData(VcsDataKeys.VCS_VIRTUAL_FILE);
         }
+        if (file == null) {
+            file = event.getData(VcsDataKeys.CURRENT_UNVERSIONED);
+        }
+        if (file != null && !file.isDirectory()) {
+            return file.getPath();
+        }
+
+        FilePath filePath = event.getData(VcsDataKeys.FILE_PATH);
+        if (filePath != null) {
+            return filePath.getPath();
+        }
+        Iterable<FilePath> paths = event.getData(VcsDataKeys.FILE_PATHS);
+        if (paths != null) {
+            for (FilePath candidate : paths) {
+                return candidate.getPath();
+            }
+        }
+
         Editor editor = event.getData(CommonDataKeys.EDITOR);
-        if (editor == null) {
-            return null;
+        if (editor != null) {
+            Document document = editor.getDocument();
+            VirtualFile documentFile = ApplicationManager.getApplication().runReadAction(
+                    (Computable<VirtualFile>) () -> FileDocumentManager.getInstance().getFile(document));
+            return documentFile == null ? null : documentFile.getPath();
         }
-        Document document = editor.getDocument();
-        return ApplicationManager.getApplication().runReadAction(
-                (Computable<VirtualFile>) () -> FileDocumentManager.getInstance().getFile(document));
+        return null;
     }
 
-    private static @Nullable GitRepository findRepository(@NotNull Project project, @NotNull VirtualFile file) {
-        String path = file.getPath();
+    private static @Nullable GitRepository findRepository(@NotNull Project project, @NotNull String path) {
         GitRepository best = null;
         int bestLength = -1;
         for (GitRepository repo : GitRepositoryManager.getInstance(project).getRepositories()) {
