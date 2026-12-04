@@ -698,10 +698,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myMoreButton.addActionListener(e -> {
             JPopupMenu moreMenu = new JPopupMenu();
             moreMenu.add(mySnapshotCheck);
-            JCheckBoxMenuItem blameItem = new JCheckBoxMenuItem("显示 Git Blame 日期/作者", myBlameEnabled);
-            blameItem.setToolTipText("在左右 diff 中间显示每行最后修改日期与作者，与 IDE 自带的 Git 注解一致");
-            blameItem.addActionListener(a -> setBlameEnabled(blameItem.isSelected()));
-            moreMenu.add(blameItem);
             moreMenu.addSeparator();
             JMenuItem refreshItem = new JMenuItem("刷新");
             refreshItem.addActionListener(a -> myService.requestRefresh(true));
