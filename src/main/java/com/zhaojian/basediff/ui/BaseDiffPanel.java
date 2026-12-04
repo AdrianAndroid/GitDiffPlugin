@@ -37,6 +37,8 @@ import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
@@ -85,6 +87,8 @@ import javax.swing.KeyStroke;
 import javax.swing.Timer;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.MenuSelectionManager;
+import javax.swing.text.JTextComponent;
 import javax.swing.event.DocumentEvent;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
@@ -107,6 +111,7 @@ import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
+import java.awt.Window;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -141,11 +146,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final JButton myBaseBranchButton;
     private final JButton myTargetBranchButton;
     private final JCheckBoxMenuItem mySnapshotCheck;
-    private final JButton mySaveButton;
     private final JButton myMoreButton;
     private final JButton myDrawerButton;
     private final JButton myDrawerPinButton;
     private final JBLabel myDrawerTitle;
+    private final JBLabel myDrawerEmptyLabel;
     private final JPanel myFileDrawer;
     private final Alarm myDrawerAlarm;
     private JComponent myOverlayBody;
@@ -154,6 +159,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private int myDrawerWidth;
     private int myDrawerDragStartX;
     private int myDrawerDragStartWidth;
+    private boolean myDrawerDragging;
+    private boolean myPendingExternalDrawerOpen;
     private final JButton myAllFilesButton;
     private final JPanel myBanner;
     private final JBLabel myBannerLabel;
@@ -168,6 +175,14 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Alarm myEditableAlarm;
     private final Alarm myFilterAlarm;
     private final Alarm myLiveAlarm;
+    private final Alarm myMirrorAlarm;
+    private final Alarm myStatusAlarm;
+    private volatile Document myMirrorDocument;
+    private volatile VirtualFile myMirrorFile;
+    /** True while we copy a diff edit into the real file document, to stop the feedback loop. */
+    private volatile boolean myMirroringToEditor;
+    private String myTransientStatus;
+    private long myTransientStatusUntil;
     /** Per-document undo/redo for the in-memory editable diff documents. */
     private final Set<Document> myEditableDocuments = new HashSet<>();
     private final Map<Document, VirtualFile> myEditableFiles = new HashMap<>();
@@ -182,6 +197,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private boolean myReplayingNav;
     private final Set<Integer> myLoggedNavButtons = new HashSet<>();
     private final AWTEventListener myMouseNavListener = this::onGlobalMouse;
+    private final KeyEventDispatcher myEscKeyDispatcher = this::onEscKey;
     /** Set while we push an external file change into an editable diff document, to avoid writing it back. */
     private volatile boolean mySuppressEditableSave;
     private final Map<VirtualFile, Document> myPendingEdits = new ConcurrentHashMap<>();
@@ -212,6 +228,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myFilterAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myMirrorAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myStatusAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myDrawerExpanded = myService.isFileDrawerExpanded();
         myDrawerPinned = myService.isFileDrawerPinned();
         myDrawerWidth = myService.getFileDrawerWidth();
@@ -220,6 +238,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDrawerButton.setToolTipText("展开/收起变更文件列表（Alt+B）");
         myDrawerPinButton = new JButton();
         myDrawerTitle = new JBLabel();
+        myDrawerEmptyLabel = new JBLabel("当前没有变更文件");
 
         myBaseBranchButton = createBranchButton("基准分支");
         myTargetBranchButton = createBranchButton("目标分支");
@@ -227,12 +246,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         mySnapshotCheck.setToolTipText("勾选后不自动刷新，只有点击「刷新」才更新");
         myMoreButton = new JButton("⋯");
         myMoreButton.setToolTipText("更多操作");
-        mySaveButton = new JButton("保存");
-        mySaveButton.setToolTipText("立即把右侧的编辑与 >> 回退写入工作区文件；编辑后约 1 秒也会自动写回");
         myAllFilesButton = new JButton("连续滚动");
         myAllFilesButton.setToolTipText("连续向下滚动查看所有文件（Show All Files In One Diff View）");
         myAllFilesButton.setEnabled(false);
-        mySaveButton.setEnabled(false);
         myBanner = new JPanel(new BorderLayout());
         myBannerLabel = new JBLabel();
         myUpdateButton = new JButton("刷新到最新");
@@ -269,6 +285,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         installListeners();
         Toolkit.getDefaultToolkit().addAWTEventListener(myMouseNavListener, AWTEvent.MOUSE_EVENT_MASK);
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(myUndoKeyDispatcher);
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(myEscKeyDispatcher);
         myService.requestRefresh(true);
     }
 
@@ -292,7 +309,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         right.setOpaque(false);
-        right.add(mySaveButton);
         right.add(myAllFilesButton);
         right.add(myMoreButton);
 
@@ -336,6 +352,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         body.setOpaque(false);
         body.add(myFilterField, BorderLayout.NORTH);
         body.add(new JBScrollPane(myTree), BorderLayout.CENTER);
+        myDrawerEmptyLabel.setHorizontalAlignment(SwingConstants.CENTER);
+        myDrawerEmptyLabel.setForeground(JBColor.GRAY);
+        myDrawerEmptyLabel.setVisible(false);
+        body.add(myDrawerEmptyLabel, BorderLayout.SOUTH);
 
         JPanel handle = new JPanel();
         handle.setOpaque(false);
@@ -350,6 +370,17 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         drawer.add(header, BorderLayout.NORTH);
         drawer.add(body, BorderLayout.CENTER);
         drawer.add(handle, BorderLayout.EAST);
+        drawer.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseEntered(MouseEvent event) {
+                myDrawerAlarm.cancelAllRequests();
+            }
+
+            @Override
+            public void mouseExited(MouseEvent event) {
+                scheduleDrawerMouseOutCollapse();
+            }
+        });
         return drawer;
     }
 
@@ -357,19 +388,22 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         handle.addMouseListener(new MouseAdapter() {
             @Override
             public void mousePressed(MouseEvent event) {
+                myDrawerDragging = true;
+                myDrawerAlarm.cancelAllRequests();
                 myDrawerDragStartX = event.getXOnScreen();
                 myDrawerDragStartWidth = myDrawerWidth;
             }
 
             @Override
             public void mouseReleased(MouseEvent event) {
+                myDrawerDragging = false;
                 myService.setFileDrawerWidth(myDrawerWidth);
             }
         });
         handle.addMouseMotionListener(new MouseMotionAdapter() {
             @Override
             public void mouseDragged(MouseEvent event) {
-                int max = myOverlayBody == null ? 900 : Math.max(240, myOverlayBody.getWidth() - 80);
+                int max = myOverlayBody == null ? 900 : Math.max(240, Math.min(myOverlayBody.getWidth() - 320, 900));
                 myDrawerWidth = Math.max(240, Math.min(max, myDrawerDragStartWidth + event.getXOnScreen() - myDrawerDragStartX));
                 if (myOverlayBody != null) {
                     myOverlayBody.revalidate();
@@ -395,18 +429,23 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (width <= 0 || height <= 0) {
                 return;
             }
-            myDiffHolder.setBounds(0, 0, width, height);
-            int max = Math.max(240, Math.min(width - 80, 900));
+            int max = Math.max(240, Math.min(width - 320, 900));
             int drawerWidth = Math.max(240, Math.min(myDrawerWidth, max));
+            boolean split = myDrawerExpanded && myDrawerPinned;
+            myDiffHolder.setBounds(split ? drawerWidth : 0, 0, split ? width - drawerWidth : width, height);
             myFileDrawer.setBounds(0, 0, drawerWidth, height);
         }
     }
 
     private void toggleFileDrawer() {
-        setFileDrawerExpanded(!myDrawerExpanded, true);
+        setFileDrawerExpanded(!myDrawerExpanded, true, true);
     }
 
     private void setFileDrawerExpanded(boolean expanded, boolean persist) {
+        setFileDrawerExpanded(expanded, persist, true);
+    }
+
+    private void setFileDrawerExpanded(boolean expanded, boolean persist, boolean moveFocus) {
         myDrawerExpanded = expanded;
         if (persist) {
             myService.setFileDrawerExpanded(expanded);
@@ -420,15 +459,36 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myOverlayBody.repaint();
         }
         updateDrawerUi();
+        if (moveFocus) {
+            if (expanded) {
+                myFilterField.requestFocusInWindow();
+            } else {
+                focusDiffEditor();
+            }
+        }
     }
 
     private void toggleDrawerPin() {
-        myDrawerPinned = !myDrawerPinned;
-        myService.setFileDrawerPinned(myDrawerPinned);
         if (myDrawerPinned) {
+            // Explicitly unpinning closes the drawer and restores full width.
+            myDrawerPinned = false;
+            myService.setFileDrawerPinned(false);
             myDrawerAlarm.cancelAllRequests();
+            setFileDrawerExpanded(false, true, true);
+        } else {
+            myDrawerPinned = true;
+            myService.setFileDrawerPinned(true);
+            myDrawerAlarm.cancelAllRequests();
+            if (!myDrawerExpanded) {
+                setFileDrawerExpanded(true, true, true);
+            } else {
+                if (myOverlayBody != null) {
+                    myOverlayBody.revalidate();
+                    myOverlayBody.repaint();
+                }
+                updateDrawerUi();
+            }
         }
-        updateDrawerUi();
     }
 
     private void updateDrawerUi() {
@@ -440,27 +500,75 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 + (count > 0 ? " " + count : ""));
         myDrawerButton.setToolTipText((myDrawerExpanded ? "收起" : "展开")
                 + "变更文件列表（Alt+B）");
-        myDrawerTitle.setText(count > 0 ? "变更文件 (" + count + ")" : "变更文件");
+        myDrawerTitle.setText("变更文件 (" + count + ")");
+        myDrawerEmptyLabel.setVisible(count == 0);
         myDrawerPinButton.setText(myDrawerPinned ? "已钉住" : "钉住");
         myDrawerPinButton.setToolTipText(myDrawerPinned
-                ? "已钉住：选择文件后保持展开"
-                : "钉住：选择文件后不自动收起");
+                ? "已钉住：收起抽屉才会取消分栏；点此按钮取消钉住并收起"
+                : "钉住：分栏常驻，不随鼠标移出收起");
     }
 
-    /**
-     * Selecting a file should reveal the full-width diff right away, unless the user pinned the
-     * drawer. The small delay lets the diff finish loading first.
-     */
-    private void scheduleDrawerAutoCollapse() {
+    private boolean isFocusInsideDrawer() {
+        Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        return focus != null && SwingUtilities.isDescendingFrom(focus, myFileDrawer);
+    }
+
+    private boolean isTextInputFocusedInDrawer() {
+        Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        return focus instanceof JTextComponent && SwingUtilities.isDescendingFrom(focus, myFileDrawer);
+    }
+
+    private void focusDiffEditor() {
+        for (Editor editor : EditorFactory.getInstance().getAllEditors()) {
+            Component component = editor.getContentComponent();
+            if (component != null && SwingUtilities.isDescendingFrom(component, myDiffHolder)) {
+                editor.getContentComponent().requestFocusInWindow();
+                return;
+            }
+        }
+        myDiffHolder.requestFocusInWindow();
+    }
+
+    private void scheduleDrawerMouseOutCollapse() {
+        if (!myDrawerExpanded || myDrawerPinned || myDrawerDragging || myDisposed) {
+            return;
+        }
+        if (isTextInputFocusedInDrawer()) {
+            return;
+        }
+        myDrawerAlarm.cancelAllRequests();
+        myDrawerAlarm.addRequest(() -> {
+            if (!myDisposed && !myDrawerPinned && !myDrawerDragging && myDrawerExpanded
+                    && !isTextInputFocusedInDrawer()) {
+                setFileDrawerExpanded(false, true, true);
+            }
+        }, 300);
+    }
+
+    private void scheduleDrawerAfterContextOpen() {
         if (!myDrawerExpanded || myDrawerPinned || myDisposed) {
             return;
         }
         myDrawerAlarm.cancelAllRequests();
         myDrawerAlarm.addRequest(() -> {
             if (!myDisposed && !myDrawerPinned && myDrawerExpanded) {
-                setFileDrawerExpanded(false, true);
+                setFileDrawerExpanded(false, true, false);
             }
-        }, 220);
+        }, 400);
+    }
+
+    private void showTransientStatus(@NotNull String text) {
+        myTransientStatus = text;
+        myTransientStatusUntil = System.currentTimeMillis() + 2500;
+        myBannerLabel.setText(text);
+        myStatusAlarm.cancelAllRequests();
+        myStatusAlarm.addRequest(() -> {
+            myTransientStatus = null;
+            myTransientStatusUntil = 0;
+            if (!myDisposed && mySnapshot != null) {
+                updateBanner(mySnapshot);
+            }
+        }, 2500);
     }
 
     // ---------------------------------------------------------------- listeners
@@ -479,7 +587,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 myService.requestRefresh(true);
             }
         });
-        mySaveButton.addActionListener(e -> saveWorkingTree());
         myAllFilesButton.addActionListener(e -> openAllFilesInOneDiffView());
         myMoreButton.addActionListener(e -> {
             JPopupMenu moreMenu = new JPopupMenu();
@@ -545,9 +652,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         });
         // Swing binds F2 to "start editing" on trees; this tree is not editable.
         myTree.unregisterKeyboardAction(KeyStroke.getKeyStroke(KeyEvent.VK_F2, 0));
-        registerKeyboardAction(e -> saveWorkingTree(),
-                KeyStroke.getKeyStroke(KeyEvent.VK_S, Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()),
-                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        installFileNavigationShortcuts(myTree);
+        installFileNavigationShortcuts(myFilterField);
 
         myProject.getMessageBus().connect(this).subscribe(BaseDiffService.TOPIC, snapshot -> {
             if (!myDisposed) {
@@ -626,7 +732,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myAllItems = items;
             String pendingFile = myService.consumePendingFilePath();
             if (pendingFile != null) {
-                setFileDrawerExpanded(true, true);
+                myPendingExternalDrawerOpen = true;
+                setFileDrawerExpanded(true, true, false);
             }
             if (pendingFile != null && !myFilterField.getText().isBlank()) {
                 myFilterField.setText("");
@@ -651,6 +758,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 mySuppressSelectionLoad = false;
             }
             clearDiff(messageFor(snapshot));
+            updateDrawerUi();
             myBanner.setVisible(false);
         }
     }
@@ -750,9 +858,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         boolean hasRepos = !myService.getRepositories().isEmpty();
         myBaseBranchButton.setEnabled(hasRepos);
         myTargetBranchButton.setEnabled(hasRepos);
-        mySaveButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && snapshot.includeWorkingTree);
         myAllFilesButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
-        myDrawerButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
+        myDrawerButton.setEnabled(snapshot.status == BaseDiffService.Status.READY);
 
         String baseBranch = snapshot.baseBranch == null || snapshot.baseBranch.isEmpty()
                 ? "选择基准分支" : snapshot.baseBranch;
@@ -785,6 +892,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void updateBanner(@NotNull BaseDiffService.Snapshot snapshot) {
+        if (myTransientStatus != null && System.currentTimeMillis() < myTransientStatusUntil) {
+            myBannerLabel.setText(myTransientStatus);
+            return;
+        }
         String commits = snapshot.newCommits > 0 ? snapshot.newCommits + " 个提交" : "无新提交";
         // Branch names are already visible in the two dropdowns; keep the center label short so it
         // never gets clipped when the window is narrow.
@@ -829,7 +940,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         myLiveAlarm.cancelAllRequests();
-        myDrawerAlarm.cancelAllRequests();
         myLiveAlarm.addRequest(() -> {
             if (myDisposed) {
                 return;
@@ -866,7 +976,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
         }
         final VirtualFile resolvedFile = file;
-        if (resolvedFile == null || !resolvedFile.isValid() || myPendingEdits.containsKey(resolvedFile)) {
+        if (resolvedFile == null || !resolvedFile.isValid()) {
             return;
         }
         Document live = ApplicationManager.getApplication().runReadAction(
@@ -1027,9 +1137,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         VirtualFile file = myEditableFiles.get(document);
         if (file != null) {
             myPendingEdits.put(file, document);
-            mySaveButton.setText("未保存…");
+            scheduleEditorMirror(document, file);
             myEditableAlarm.cancelAllRequests();
-            myEditableAlarm.addRequest(() -> flushEditableDocuments(false), 900);
+            int delay = FileEditorManager.getInstance(myProject).isFileOpen(file) ? 900 : 300;
+            myEditableAlarm.addRequest(this::flushEditableDocuments, delay);
         }
     }
 
@@ -1055,11 +1166,24 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         int button = mouse.getButton();
+        if (button == MouseEvent.BUTTON1) {
+            if (myDrawerExpanded && !myDrawerPinned
+                    && SwingUtilities.isDescendingFrom(mouse.getComponent(), myDiffHolder)) {
+                setFileDrawerExpanded(false, true, true);
+            }
+            return;
+        }
         if (button == MouseEvent.NOBUTTON || button <= 3) {
             return;
         }
         if (myLoggedNavButtons.add(button)) {
             LOG.info("Base Diff: received navigation mouse button " + button);
+        }
+        // In the all-files continuous view there is no single selected file; navigation is disabled
+        // here just like the Alt+Up/Down shortcuts.
+        if (myCombinedProcessor != null) {
+            mouse.consume();
+            return;
         }
         if (button == 4 || button == 8) {
             mouse.consume();
@@ -1068,6 +1192,65 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             mouse.consume();
             navigateHistory(1);
         }
+    }
+
+    private boolean onEscKey(@NotNull KeyEvent event) {
+        if (myDisposed || event.getID() != KeyEvent.KEY_PRESSED || event.getKeyCode() != KeyEvent.VK_ESCAPE
+                || !myDrawerExpanded || myDrawerPinned) {
+            return false;
+        }
+        Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        Window panelWindow = SwingUtilities.getWindowAncestor(this);
+        Window focusWindow = focus == null ? null : SwingUtilities.getWindowAncestor(focus);
+        if (focusWindow != null && focusWindow != panelWindow) {
+            // Completion / popup / dialog: let it handle Escape itself.
+            return false;
+        }
+        if (MenuSelectionManager.defaultManager().getSelectedPath().length > 0) {
+            return false;
+        }
+        if (isFocusInsideDrawer() && focus instanceof JTextComponent && !myFilterField.getText().isEmpty()) {
+            // First Escape clears the filter, a second one closes the drawer.
+            myFilterField.setText("");
+            return true;
+        }
+        setFileDrawerExpanded(false, true, true);
+        return true;
+    }
+
+    private void installFileNavigationShortcuts(@NotNull JComponent component) {
+        component.registerKeyboardAction(e -> navigateFileBy(-1),
+                KeyStroke.getKeyStroke(KeyEvent.VK_UP, InputEvent.ALT_DOWN_MASK),
+                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        component.registerKeyboardAction(e -> navigateFileBy(1),
+                KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, InputEvent.ALT_DOWN_MASK),
+                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+    }
+
+    private void navigateFileBy(int delta) {
+        if (myDisposed || myCombinedProcessor != null || myFilteredItems.isEmpty()) {
+            return;
+        }
+        String selected = getSelectedPath();
+        int index = -1;
+        for (int i = 0; i < myFilteredItems.size(); i++) {
+            if (myFilteredItems.get(i).relPath.equals(selected)) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            index = delta > 0 ? -1 : myFilteredItems.size();
+        }
+        int next = Math.max(0, Math.min(myFilteredItems.size() - 1, index + delta));
+        ChangeItem item = myFilteredItems.get(next);
+        mySuppressSelectionLoad = true;
+        try {
+            selectLeafByPath(item.relPath);
+        } finally {
+            mySuppressSelectionLoad = false;
+        }
+        maybeLoadDiff(item, false);
     }
 
     private void recordNavigation(@NotNull String path) {
@@ -1133,6 +1316,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         loadDiffAsync(item);
     }
 
+    private void afterDiffShown() {
+        if (myPendingExternalDrawerOpen) {
+            myPendingExternalDrawerOpen = false;
+            scheduleDrawerAfterContextOpen();
+        }
+    }
+
     private void loadDiffAsync(@NotNull ChangeItem item) {
         disposeCombined();
         DiffRequest cached = myRequestCache.get(item.relPath);
@@ -1141,7 +1331,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myDiffPanel.setRequest(cached);
             myLoadedPath = item.relPath;
             recordNavigation(item.relPath);
-            scheduleDrawerAutoCollapse();
+            afterDiffShown();
             return;
         }
         myLoadedPath = null;
@@ -1183,7 +1373,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                         myDiffPanel.setRequest(finalRequest);
                         myLoadedPath = relPath;
                         recordNavigation(relPath);
-                        scheduleDrawerAutoCollapse();
+                        afterDiffShown();
                     } else {
                         clearDiff(finalError == null ? "没有可用的 diff" : finalError);
                     }
@@ -1531,24 +1721,81 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 }
                 LOG.info("Base Diff: editable document changed, file=" + file.getName());
                 myPendingEdits.put(file, document);
-                mySaveButton.setText("未保存…");
+                scheduleEditorMirror(document, file);
                 myEditableAlarm.cancelAllRequests();
-                myEditableAlarm.addRequest(() -> flushEditableDocuments(false), 900);
+                int delay = FileEditorManager.getInstance(myProject).isFileOpen(file) ? 900 : 300;
+                myEditableAlarm.addRequest(() -> flushEditableDocuments(), delay);
             }
         }, this);
     }
 
-    /**
-     * Writes the edited diff documents back to their working-tree files. The right side is an
-     * in-memory document (to keep the diff viewer free of daemon error marks), so this is the
-     * persistence bridge for both direct edits and the {@code >>} revert action.
-     */
-    private void flushEditableDocuments(boolean manual) {
-        if (myDisposed || myPendingEdits.isEmpty()) {
-            if (manual) {
-                mySaveButton.setText("没有待保存修改");
-                resetSaveButtonLater();
+    private void scheduleEditorMirror(@NotNull Document document, @NotNull VirtualFile file) {
+        myMirrorDocument = document;
+        myMirrorFile = file;
+        myMirrorAlarm.cancelAllRequests();
+        myMirrorAlarm.addRequest(() -> {
+            Document source = myMirrorDocument;
+            VirtualFile target = myMirrorFile;
+            if (source != null && target != null) {
+                mirrorToEditor(source, target);
             }
+        }, 150);
+    }
+
+    /**
+     * Copy a Base Diff edit into the real file document so the normal editor shows it immediately.
+     * The diff document remains the rendered source; this is a one-way mirror that also makes the
+     * change undoable in the normal editor.
+     */
+    private void mirrorToEditor(@NotNull Document source, @NotNull VirtualFile file) {
+        if (myDisposed || myMirroringToEditor || mySuppressEditableSave
+                || !FileEditorManager.getInstance(myProject).isFileOpen(file)) {
+            return;
+        }
+        Document real = ApplicationManager.getApplication().runReadAction(
+                (com.intellij.openapi.util.Computable<Document>)
+                        () -> FileDocumentManager.getInstance().getDocument(file));
+        if (real == null || real == source || real.getText().equals(source.getText())) {
+            return;
+        }
+        // The normal editor is authoritative if it changed after the diff document (its live sync
+        // will update the diff shortly); never overwrite newer user input.
+        if (real.getModificationStamp() > source.getModificationStamp()) {
+            return;
+        }
+        List<Editor> editors = new ArrayList<>(List.of(EditorFactory.getInstance().getEditors(real, myProject)));
+        int[] carets = new int[editors.size()];
+        for (int i = 0; i < editors.size(); i++) {
+            carets[i] = editors.get(i).getCaretModel().getOffset();
+        }
+        myMirroringToEditor = true;
+        mySuppressEditableSave = true;
+        try {
+            String text = source.getText();
+            WriteCommandAction.runWriteCommandAction(myProject, () -> replaceMinimalRange(real, text));
+        } catch (Exception e) {
+            LOG.warn("Base Diff: failed to mirror edit to editor for " + file.getPath(), e);
+        } finally {
+            mySuppressEditableSave = false;
+            myMirroringToEditor = false;
+        }
+        for (int i = 0; i < editors.size(); i++) {
+            try {
+                int offset = Math.min(carets[i], real.getTextLength());
+                editors.get(i).getCaretModel().moveToOffset(offset);
+            } catch (Exception ignored) {
+                // The editor may have been closed while we mirrored.
+            }
+        }
+        showTransientStatus("已同步到编辑器");
+    }
+
+    /**
+     * Auto-save. With an open editor we mirror first and save that document; otherwise Base Diff
+     * writes the working-tree file directly (300ms debounce).
+     */
+    private void flushEditableDocuments() {
+        if (myDisposed || myPendingEdits.isEmpty()) {
             return;
         }
         LOG.info("Base Diff: flushing " + myPendingEdits.size() + " edited document(s)");
@@ -1562,22 +1809,30 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 continue;
             }
             try {
-                String oldText = VfsUtilCore.loadText(file);
-                if (oldText.equals(document.getText())) {
-                    continue;
-                }
-            } catch (Exception ignored) {
-                // Fall through and write; the file may be new.
-            }
-            try {
                 String text = document.getText();
-                Document realDocument = FileDocumentManager.getInstance().getDocument(file);
+                boolean editorOpen = FileEditorManager.getInstance(myProject).isFileOpen(file);
+                Document realDocument = ApplicationManager.getApplication().runReadAction(
+                        (com.intellij.openapi.util.Computable<Document>)
+                                () -> FileDocumentManager.getInstance().getDocument(file));
                 WriteCommandAction.runWriteCommandAction(myProject, () -> {
                     try {
-                        if (realDocument != null && realDocument != document) {
-                            // Keep an open editor in sync instead of writing under its feet.
-                            if (!text.equals(realDocument.getText())) {
-                                realDocument.setText(text);
+                        if (editorOpen && realDocument != null && realDocument != document) {
+                            long diffStamp = document.getModificationStamp();
+                            long realStamp = realDocument.getModificationStamp();
+                            if (diffStamp > realStamp) {
+                                if (!text.equals(realDocument.getText())) {
+                                    replaceMinimalRange(realDocument, text);
+                                }
+                            } else if (realStamp > diffStamp) {
+                                // The normal editor changed after the diff document; take its content.
+                                String liveText = realDocument.getText();
+                                mySuppressEditableSave = true;
+                                try {
+                                    replaceMinimalRange(document, liveText);
+                                    clearUndoHistory(document);
+                                } finally {
+                                    mySuppressEditableSave = false;
+                                }
                             }
                             FileDocumentManager.getInstance().saveDocument(realDocument);
                         } else {
@@ -1593,28 +1848,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
         }
         if (saved > 0) {
-            mySaveButton.setText("已保存 " + saved + " 个文件");
-        } else if (manual) {
-            mySaveButton.setText("没有待保存修改");
+            showTransientStatus("已保存");
         }
-        resetSaveButtonLater();
-    }
-
-    private void resetSaveButtonLater() {
-        Timer timer = new Timer(1800, e -> {
-            if (!myDisposed) {
-                mySaveButton.setText("保存修改");
-            }
-        });
-        timer.setRepeats(false);
-        timer.start();
-    }
-
-    private void saveWorkingTree() {
-        if (mySnapshot == null || !mySnapshot.includeWorkingTree) {
-            return;
-        }
-        flushEditableDocuments(true);
     }
 
     // ---------------------------------------------------------------- branch pickers
@@ -1703,14 +1938,21 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     @Override
     public void dispose() {
+        // Persist edits that are still waiting inside the debounce window.
+        if (!myDisposed && !myPendingEdits.isEmpty()) {
+            flushEditableDocuments();
+        }
         myDisposed = true;
         Toolkit.getDefaultToolkit().removeAWTEventListener(myMouseNavListener);
         KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myUndoKeyDispatcher);
         disposeCombined();
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myEscKeyDispatcher);
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
         myLiveAlarm.cancelAllRequests();
         myDrawerAlarm.cancelAllRequests();
+        myMirrorAlarm.cancelAllRequests();
+        myStatusAlarm.cancelAllRequests();
         myPendingEdits.clear();
         myRequestCache.clear();
     }

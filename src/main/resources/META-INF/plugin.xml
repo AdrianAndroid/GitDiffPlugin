@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.10.0</version>
+    <version>1.10.1</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -11,12 +11,13 @@
             <li>两个分支点选即比，不必每次勾选两个提交；</li>
             <li>分支选择按仓库和当前分支记忆，切 tab、重启 IDE 不丢失；</li>
             <li>代码保存或输入后自动同步，同时保持当前文件与阅读位置；</li>
-            <li>可在工具窗内连续下滑所有文件，或直接编辑右侧并回退单处改动；编辑器右键可直接打开当前文件的 Base Diff。</li>
+            <li>可在工具窗内连续下滑所有文件，或直接编辑右侧并回退单处改动；编辑会实时镜像到普通编辑器。</li>
         </ul>
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
-            <li>1.10.0：变更文件树改为悬浮抽屉，diff 默认全宽；顶栏「文件」或 Alt+B 开合，选文件自动收起，可钉住，宽度可拖拽并记忆。</li>
+            <li>1.10.1：diff 编辑实时镜像到普通编辑器并自动保存；移除保存按钮；钉住时左右分栏；Alt+↑/↓ 切换文件；鼠标移出自动收起抽屉。</li>
+            <li>1.10.0：变更文件树改为悬浮抽屉，diff 默认全宽；顶栏「文件」或 Alt+B 开合，可钉住，宽度可拖拽并记忆。</li>
             <li>1.9.0：Base Diff 右侧编辑支持 Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 重做；撤销内容会自动写回文件。</li>
             <li>1.8.5：Git Log 提交详情的文件列表改用正确的菜单组 `Vcs.Log.ChangesBrowser.Popup`，确保入口出现。</li>
             <li>1.8.4：修复 Git Log / 变更列表中「Base Diff」因数据键不同而隐藏；始终展示并补充 Change/FilePath 回退解析。</li>

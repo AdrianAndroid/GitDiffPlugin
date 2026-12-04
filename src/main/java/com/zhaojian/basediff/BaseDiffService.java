@@ -8,6 +8,7 @@ import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.vcs.FilePath;
 import com.intellij.openapi.vcs.FileStatus;
 import com.intellij.openapi.vcs.VcsException;
@@ -344,20 +345,24 @@ public final class BaseDiffService implements Disposable {
         myState.setFileDrawerExpanded(expanded);
     }
 
+    private static final String DRAWER_PINNED_KEY = "BaseDiff.fileDrawerPinned";
+    private static final String DRAWER_WIDTH_KEY = "BaseDiff.fileDrawerWidth";
+
     public boolean isFileDrawerPinned() {
-        return myState.isFileDrawerPinned();
+        return PropertiesComponent.getInstance().getBoolean(DRAWER_PINNED_KEY, false);
     }
 
     public void setFileDrawerPinned(boolean pinned) {
-        myState.setFileDrawerPinned(pinned);
+        PropertiesComponent.getInstance().setValue(DRAWER_PINNED_KEY, pinned, false);
     }
 
     public int getFileDrawerWidth() {
-        return myState.getFileDrawerWidth();
+        int width = PropertiesComponent.getInstance().getInt(DRAWER_WIDTH_KEY, 360);
+        return Math.max(240, Math.min(width, 900));
     }
 
     public void setFileDrawerWidth(int width) {
-        myState.setFileDrawerWidth(width);
+        PropertiesComponent.getInstance().setValue(DRAWER_WIDTH_KEY, Math.max(240, Math.min(width, 900)), 360);
     }
 
     public boolean isSnapshotMode() {
