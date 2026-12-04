@@ -131,7 +131,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final JComboBox<RepoItem> myRepoCombo;
     private final JButton myBaseButton;
     private final JCheckBoxMenuItem mySnapshotCheck;
-    private final JCheckBox myWorkingTreeCheck;
     private final JButton mySaveButton;
     private final JButton myMoreButton;
     private final JButton myAllFilesButton;
@@ -181,13 +180,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         myRepoCombo = new ComboBox<>();
         myRepoCombo.setToolTipText("选择 Git 仓库");
-        myBaseButton = new JButton("选择基点…");
+        myBaseButton = new JButton("选择对比分支…");
         mySnapshotCheck = new JCheckBoxMenuItem("快照模式");
         mySnapshotCheck.setToolTipText("勾选后不自动刷新，只有点击「刷新」才更新");
         myMoreButton = new JButton("⋯");
         myMoreButton.setToolTipText("更多操作");
-        myWorkingTreeCheck = new JCheckBox("未提交");
-        myWorkingTreeCheck.setToolTipText("对比基点与当前工作区：包含已暂存、未暂存和未跟踪文件；右侧可直接编辑");
         mySaveButton = new JButton("保存");
         mySaveButton.setToolTipText("立即把右侧的编辑与 >> 回退写入工作区文件；编辑后约 1 秒也会自动写回");
         myAllFilesButton = new JButton("同屏");
@@ -217,7 +214,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (myDiffPanel != null) {
             myDiffHolder.add(myDiffPanel.getComponent(), CARD_DIFF);
         }
-        myWorkingTreeCheck.setSelected(myService.isIncludeWorkingTree());
 
         add(createTopBar(), BorderLayout.NORTH);
         JPanel body = new JPanel(new BorderLayout());
@@ -240,7 +236,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         left.setOpaque(false);
         left.add(myRepoCombo);
         left.add(myBaseButton);
-        left.add(myWorkingTreeCheck);
 
         JPanel center = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         center.setOpaque(false);
@@ -288,17 +283,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 myService.requestRefresh(true);
             }
         });
-        myBaseButton.addActionListener(e -> chooseBaseCommit());
+        myBaseButton.addActionListener(e -> chooseCompareBranch());
         myUpdateButton.addActionListener(e -> myService.requestRefresh(true));
         mySnapshotCheck.addActionListener(e -> {
             myService.setSnapshotMode(mySnapshotCheck.isSelected());
             if (!mySnapshotCheck.isSelected()) {
                 myService.requestRefresh(true);
-            }
-        });
-        myWorkingTreeCheck.addActionListener(e -> {
-            if (!myUpdatingUi) {
-                myService.setIncludeWorkingTree(myWorkingTreeCheck.isSelected());
             }
         });
         mySaveButton.addActionListener(e -> saveWorkingTree());
@@ -541,37 +531,34 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private void updateHeader(@NotNull BaseDiffService.Snapshot snapshot) {
         boolean hasRepos = !myService.getRepositories().isEmpty();
         myBaseButton.setEnabled(hasRepos);
-        myUpdatingUi = true;
-        try {
-            myWorkingTreeCheck.setSelected(snapshot.includeWorkingTree);
-            mySaveButton.setEnabled(snapshot.includeWorkingTree && snapshot.status == BaseDiffService.Status.READY);
-            myAllFilesButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
-        } finally {
-            myUpdatingUi = false;
-        }
-        if (snapshot.baseHash != null) {
-            String subject = snapshot.baseSubject == null ? "" : " · " + truncate(snapshot.baseSubject, 16);
-            myBaseButton.setText(BaseDiffService.shortHash(snapshot.baseHash) + subject);
-            StringBuilder tip = new StringBuilder("基点：").append(snapshot.baseHash);
+        mySaveButton.setEnabled(snapshot.status == BaseDiffService.Status.READY);
+        myAllFilesButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
+
+        if (snapshot.compareBranch != null && !snapshot.compareBranch.isEmpty()) {
+            myBaseButton.setText(truncate(snapshot.compareBranch, 34));
+            StringBuilder tip = new StringBuilder("对比分支：").append(snapshot.compareBranch);
+            if (snapshot.baseHash != null) {
+                tip.append("\n最新提交：").append(snapshot.baseHash);
+            }
             if (snapshot.baseAuthor != null) {
                 tip.append("\n作者：").append(snapshot.baseAuthor);
             }
             if (snapshot.baseTime > 0) {
                 tip.append("\n时间：").append(new SimpleDateFormat("yyyy-MM-dd HH:mm").format(new Date(snapshot.baseTime)));
             }
+            tip.append("\n右侧：当前工作区（含未提交改动）");
             myBaseButton.setToolTipText(tip.toString());
         } else {
-            myBaseButton.setText("选择基点…");
-            myBaseButton.setToolTipText("选择一个基准提交，之后所有新提交都会累加到对比中");
+            myBaseButton.setText("选择对比分支…");
+            myBaseButton.setToolTipText("选择另一个分支，对比其最新提交与当前工作区");
         }
     }
 
     private void updateBanner(@NotNull BaseDiffService.Snapshot snapshot) {
-        String commits = snapshot.newCommits > 0
-                ? snapshot.newCommits + " 个提交"
-                : "已到 HEAD";
-        String suffix = snapshot.includeWorkingTree ? " · 工作区" : "";
-        myBannerLabel.setText(commits + " · HEAD " + BaseDiffService.shortHash(snapshot.headHash) + suffix);
+        String branch = snapshot.compareBranch == null ? "" : snapshot.compareBranch;
+        String commits = snapshot.newCommits > 0 ? snapshot.newCommits + " 个提交" : "无新提交";
+        myBannerLabel.setText("对比 " + branch + " · " + commits + " · HEAD "
+                + BaseDiffService.shortHash(snapshot.headHash));
     }
 
     private @NotNull String messageFor(@NotNull BaseDiffService.Snapshot snapshot) {
@@ -579,7 +566,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             case NO_REPO:
                 return "没有检测到 Git 仓库。请先打开一个使用 Git 的项目。";
             case NO_BASE:
-                return "还没有选择基点。<br>点击左上角「选择基点…」，或在 Git Log 中右键提交选择「以该提交为基点并对比」。";
+                return "还没有选择对比分支。<br>点击左上角「选择对比分支…」，选择另一个分支与当前工作区对比。";
             case EMPTY_REPO:
                 return "当前仓库还没有提交。";
             case INVALID_BASE:
@@ -1199,17 +1186,17 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     // ---------------------------------------------------------------- base commit picker
 
-    private void chooseBaseCommit() {
+    private void chooseCompareBranch() {
         GitRepository repo = myService.getSelectedRepo();
         if (repo == null) {
             Messages.showInfoMessage(myProject, "没有检测到 Git 仓库", "Base Diff");
             return;
         }
-        BaseCommitPickerDialog dialog = new BaseCommitPickerDialog(myProject, repo, myService);
+        CompareBranchDialog dialog = new CompareBranchDialog(myProject, repo, myService);
         if (dialog.showAndGet()) {
-            String hash = dialog.getSelectedBase();
-            if (hash != null) {
-                myService.setBase(repo, hash);
+            String branch = dialog.getSelectedBranch();
+            if (branch != null) {
+                myService.setCompareBranch(repo, branch);
             }
         }
     }

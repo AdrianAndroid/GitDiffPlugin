@@ -13,8 +13,8 @@ import java.util.Map;
 /**
  * Project-level persistent state.
  *
- * Base commits are remembered per repository root and per branch, so switching
- * branches restores the base commit that was last used on that branch.
+ * The comparison branch is remembered per repository root and per current branch,
+ * so switching branches restores the branch that was last compared on it.
  */
 @State(name = "BaseDiffState", storages = @Storage("baseDiff.xml"))
 public final class BaseDiffState implements PersistentStateComponent<BaseDiffState.State> {
@@ -27,7 +27,10 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
     }
 
     public static final class RepoState {
+        /** Legacy commit-based bases, kept for state compatibility. */
         public Map<String, String> baseByBranch = new LinkedHashMap<>();
+        /** current branch -> branch to compare against (working tree vs that branch). */
+        public Map<String, String> compareBranchByBranch = new LinkedHashMap<>();
     }
 
     private State myState = new State();
@@ -67,6 +70,27 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
             rs.baseByBranch.remove(branch);
         } else {
             rs.baseByBranch.put(branch, hash);
+        }
+    }
+
+    public synchronized @Nullable String getCompareBranch(@NotNull String repoPath, @NotNull String currentBranch) {
+        RepoState rs = myState.repos.get(repoPath);
+        if (rs == null || rs.compareBranchByBranch == null) {
+            return null;
+        }
+        String branch = rs.compareBranchByBranch.get(currentBranch);
+        return branch == null || branch.isBlank() ? null : branch;
+    }
+
+    public synchronized void setCompareBranch(@NotNull String repoPath, @NotNull String currentBranch, @Nullable String compareBranch) {
+        RepoState rs = myState.repos.computeIfAbsent(repoPath, k -> new RepoState());
+        if (rs.compareBranchByBranch == null) {
+            rs.compareBranchByBranch = new LinkedHashMap<>();
+        }
+        if (compareBranch == null || compareBranch.isBlank()) {
+            rs.compareBranchByBranch.remove(currentBranch);
+        } else {
+            rs.compareBranchByBranch.put(currentBranch, compareBranch);
         }
     }
 

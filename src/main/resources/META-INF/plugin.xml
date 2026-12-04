@@ -1,21 +1,22 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.5.0</version>
+    <version>1.6.0</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
-    <description><![CDATA[Base Diff shows the aggregated diff from any base commit to HEAD and keeps it up to date in Android Studio and DevEco Studio.
-        <p>以任意一次提交为基准，持续查看 <code>基点..HEAD</code> 的累计 diff。</p>
-        <p>解决内置 Git Log 对比的三处痛点：</p>
+    <description><![CDATA[Base Diff compares the current working tree (including uncommitted changes) against another branch and keeps the view up to date in Android Studio and DevEco Studio.
+        <p>以另一个分支为基准，持续查看「当前工作区（含未提交改动）↔ 该分支最新提交」的累计 diff。</p>
+        <p>解决内置 Compare Versions 的痛点：</p>
         <ul>
-            <li>只需选定一个基点，不必每次勾选两个提交；</li>
-            <li>基点状态长期保存，切换工具窗、切换 tab、重启 IDE 都不丢失；</li>
-            <li>新提交到达后自动更新列表，同时保护你正在阅读的 diff 不被重置。</li>
+            <li>只需选一个对比分支，不必每次勾选两个提交；</li>
+            <li>对比分支按仓库和当前分支记忆，切 tab、重启 IDE 不丢失；</li>
+            <li>代码保存或输入后自动同步，同时保持当前文件与阅读位置；</li>
+            <li>可在工具窗内连续下滑所有文件，或直接编辑右侧并回退单处改动。</li>
         </ul>
-        <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件，与内置 Compare Versions 一致。</p>]]></description>
+        <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
-            <li>1.5.0：实时同步改用最小范围替换，保留当前文件与阅读位置；ArkTS 高亮回退；全部文件连续滚动；顶栏单行 + 更多菜单。</li>
+            <li>1.6.0：产品收敛为「当前工作区 vs 对比分支」；移除基点提交/提交列表/快速预设；重做分支选择弹窗与顶栏布局。</li>
         </ul>
     ]]></change-notes>
 
@@ -34,15 +35,9 @@
     </extensions>
 
     <actions>
-        <action id="BaseDiff.SetBaseCommit"
-                class="com.zhaojian.basediff.actions.SetBaseCommitAction"
-                text="以该提交为基点并对比"
-                description="将 Git Log 中选中的提交设为 Base Diff 基点，并打开工具窗对比">
-            <add-to-group group-id="Vcs.Log.ContextMenu" anchor="after" relative-to-action="Vcs.Log.CompareRevisions"/>
-        </action>
         <action id="BaseDiff.Open"
                 class="com.zhaojian.basediff.actions.OpenBaseDiffAction"
-                text="Base Diff（以基点对比）"
+                text="Base Diff（分支对比）"
                 description="打开 Base Diff 工具窗">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>

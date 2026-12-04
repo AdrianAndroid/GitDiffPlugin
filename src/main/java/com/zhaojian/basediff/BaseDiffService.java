@@ -19,6 +19,9 @@ import com.intellij.vcsUtil.VcsUtil;
 import com.intellij.util.Alarm;
 import com.intellij.util.messages.Topic;
 import com.intellij.vcs.log.VcsCommitMetadata;
+import git4idea.GitBranch;
+import git4idea.GitLocalBranch;
+import git4idea.GitRemoteBranch;
 import git4idea.GitRevisionNumber;
 import git4idea.changes.GitChangeUtils;
 import git4idea.commands.Git;
@@ -80,6 +83,7 @@ public final class BaseDiffService implements Disposable {
         public final Status status;
         public final String repoPath;
         public final String branch;
+        public final String compareBranch;
         public final String baseHash;
         public final String headHash;
         public final String baseSubject;
@@ -97,6 +101,7 @@ public final class BaseDiffService implements Disposable {
         Snapshot(@NotNull Status status,
                  @Nullable String repoPath,
                  @Nullable String branch,
+                 @Nullable String compareBranch,
                  @Nullable String baseHash,
                  @Nullable String headHash,
                  @Nullable String baseSubject,
@@ -111,6 +116,7 @@ public final class BaseDiffService implements Disposable {
             this.status = status;
             this.repoPath = repoPath;
             this.branch = branch;
+            this.compareBranch = compareBranch;
             this.baseHash = baseHash;
             this.headHash = headHash;
             this.baseSubject = baseSubject;
@@ -140,7 +146,7 @@ public final class BaseDiffService implements Disposable {
         myState = com.zhaojian.basediff.state.BaseDiffState.getInstance(project);
         myAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         mySelectedRepoPath = myState.getLastRepoPath();
-        myIncludeWorkingTree = myState.isIncludeWorkingTree();
+        myIncludeWorkingTree = true; // branch comparison always includes the working tree
 
         project.getMessageBus().connect(this).subscribe(GitRepository.GIT_REPO_CHANGE, new GitRepositoryChangeListener() {
             @Override
@@ -185,16 +191,72 @@ public final class BaseDiffService implements Disposable {
         return name == null || name.isBlank() ? "DETACHED" : name;
     }
 
-    public @Nullable String getBaseHash(@NotNull GitRepository repo) {
-        return myState.getBase(repo.getRoot().getPath(), getBranchName(repo));
+    public @NotNull String getCompareBranchName(@NotNull GitRepository repo) {
+        String current = getBranchName(repo);
+        String stored = myState.getCompareBranch(repo.getRoot().getPath(), current);
+        if (stored != null) {
+            return stored;
+        }
+        String suggested = suggestCompareBranch(repo);
+        return suggested == null ? "" : suggested;
     }
 
-    public void setBase(@NotNull GitRepository repo, @NotNull String hash) {
+    public void setCompareBranch(@NotNull GitRepository repo, @NotNull String compareBranch) {
         String repoPath = repo.getRoot().getPath();
         mySelectedRepoPath = repoPath;
-        myState.setBase(repoPath, getBranchName(repo), hash);
+        myState.setCompareBranch(repoPath, getBranchName(repo), compareBranch);
         myState.setLastRepoPath(repoPath);
         requestRefresh(true);
+    }
+
+    public @NotNull List<String> getComparableBranches(@NotNull GitRepository repo) {
+        String current = getBranchName(repo);
+        List<String> result = new ArrayList<>();
+        for (GitLocalBranch branch : repo.getBranches().getLocalBranches()) {
+            String name = branch.getName();
+            if (!name.equals(current)) {
+                result.add(name);
+            }
+        }
+        for (GitRemoteBranch branch : repo.getBranches().getRemoteBranches()) {
+            String name = displayBranchName(branch);
+            if (!name.equals(current) && !result.contains(name)) {
+                result.add(name);
+            }
+        }
+        result.sort(String::compareTo);
+        return result;
+    }
+
+    public @Nullable String suggestCompareBranch(@NotNull GitRepository repo) {
+        String current = getBranchName(repo);
+        for (GitLocalBranch branch : repo.getBranches().getLocalBranches()) {
+            if (branch.getName().equals(current)) {
+                GitRemoteBranch tracked = branch.findTrackedBranch(repo);
+                if (tracked != null) {
+                    return displayBranchName(tracked);
+                }
+            }
+        }
+        List<String> candidates = getComparableBranches(repo);
+        for (String preferred : List.of("origin/main", "origin/master", "origin/develop",
+                "main", "develop", "master")) {
+            if (candidates.contains(preferred)) {
+                return preferred;
+            }
+        }
+        return candidates.isEmpty() ? null : candidates.get(0);
+    }
+
+    private static @NotNull String displayBranchName(@NotNull GitBranch branch) {
+        String full = branch.getFullName();
+        if (full.startsWith("refs/remotes/")) {
+            return full.substring("refs/remotes/".length());
+        }
+        if (full.startsWith("refs/heads/")) {
+            return full.substring("refs/heads/".length());
+        }
+        return branch.getName();
     }
 
     public boolean isSnapshotMode() {
@@ -202,7 +264,7 @@ public final class BaseDiffService implements Disposable {
     }
 
     public boolean isIncludeWorkingTree() {
-        return myIncludeWorkingTree;
+        return true;
     }
 
     public void setIncludeWorkingTree(boolean includeWorkingTree) {
@@ -243,24 +305,31 @@ public final class BaseDiffService implements Disposable {
         final int generation = ++myGeneration;
         GitRepository repo = getSelectedRepo();
         if (repo == null) {
-            publish(new Snapshot(Status.NO_REPO, null, null, null, null, null, null, 0,
-                    List.of(), Map.of(), 0, myIncludeWorkingTree, manual, "没有检测到 Git 仓库"));
+            publish(new Snapshot(Status.NO_REPO, null, null, null, null, null, null, null, 0,
+                    List.of(), Map.of(), 0, true, manual, "没有检测到 Git 仓库"));
             return;
         }
 
         String repoPath = repo.getRoot().getPath();
         String branch = getBranchName(repo);
-        String base = myState.getBase(repoPath, branch);
+        String compareBranch = getCompareBranchName(repo);
+        if (compareBranch.isEmpty()) {
+            publish(new Snapshot(Status.NO_BASE, repoPath, branch, null, null, repo.getCurrentRevision(),
+                    null, null, 0, List.of(), Map.of(), 0, true, manual, "请选择要对比的分支"));
+            return;
+        }
+        String base = resolveRef(repo, compareBranch);
         if (base == null) {
-            publish(new Snapshot(Status.NO_BASE, repoPath, branch, null, repo.getCurrentRevision(),
-                    null, null, 0, List.of(), Map.of(), 0, myIncludeWorkingTree, manual, "还没有选择基点"));
+            publish(new Snapshot(Status.INVALID_BASE, repoPath, branch, compareBranch, null, repo.getCurrentRevision(),
+                    null, null, 0, List.of(), Map.of(), 0, true, manual,
+                    "对比分支 " + compareBranch + " 不存在或无法解析"));
             return;
         }
 
         Task.Backgroundable task = new Task.Backgroundable(myProject, "Base Diff: 计算变更…", true) {
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
-                Snapshot snapshot = compute(repo, branch, base, myIncludeWorkingTree, manual, indicator);
+                Snapshot snapshot = compute(repo, branch, compareBranch, base, true, manual, indicator);
                 ApplicationManager.getApplication().invokeLater(() -> {
                     if (myProject.isDisposed() || generation != myGeneration) {
                         return;
@@ -274,6 +343,7 @@ public final class BaseDiffService implements Disposable {
 
     private @NotNull Snapshot compute(@NotNull GitRepository repo,
                                       @NotNull String branch,
+                                      @NotNull String compareBranch,
                                       @NotNull String base,
                                       boolean includeWorkingTree,
                                       boolean manual,
@@ -286,7 +356,7 @@ public final class BaseDiffService implements Disposable {
             head = repo.getCurrentRevision();
         }
         if (head == null || head.isBlank()) {
-            return new Snapshot(Status.EMPTY_REPO, repoPath, branch, base, null, null, null, 0,
+            return new Snapshot(Status.EMPTY_REPO, repoPath, branch, compareBranch, base, null, null, null, 0,
                     List.of(), Map.of(), 0, includeWorkingTree, manual, "当前仓库还没有提交");
         }
 
@@ -301,9 +371,9 @@ public final class BaseDiffService implements Disposable {
             diff = null;
         }
         if (diff == null) {
-            return new Snapshot(Status.INVALID_BASE, repoPath, branch, base, head, null, null, 0,
+            return new Snapshot(Status.INVALID_BASE, repoPath, branch, compareBranch, base, head, null, null, 0,
                     List.of(), Map.of(), 0, includeWorkingTree, manual,
-                    "基点 " + shortHash(base) + " 不存在或无法解析（可能已被 rebase / amend / GC 回收）");
+                    "对比分支 " + compareBranch + " 的提交 " + shortHash(base) + " 无法解析");
         }
 
         indicator.checkCanceled();
@@ -327,10 +397,10 @@ public final class BaseDiffService implements Disposable {
 
         String message = changes.isEmpty()
                 ? (includeWorkingTree
-                        ? (base.equals(head) ? "基点就是当前 HEAD，工作区也没有未提交改动" : "基点与工作区之间没有文件变更")
-                        : (base.equals(head) ? "基点就是当前 HEAD，没有新的变更" : "基点与 HEAD 之间没有文件变更"))
+                        ? (base.equals(head) ? "对比分支就是当前 HEAD，工作区也没有未提交改动" : "对比分支与工作区之间没有文件变更")
+                        : (base.equals(head) ? "对比分支就是当前 HEAD，没有新的变更" : "对比分支与 HEAD 之间没有文件变更"))
                 : null;
-        return new Snapshot(Status.READY, repoPath, branch, base, head,
+        return new Snapshot(Status.READY, repoPath, branch, compareBranch, base, head,
                 info.subject, info.author, info.time, changes, stats, commits, includeWorkingTree, manual, message);
     }
 
