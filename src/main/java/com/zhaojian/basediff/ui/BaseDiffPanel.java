@@ -2029,10 +2029,21 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 return "";
             }
             try {
-                return aspect.getValue(line);
+                String value = aspect.getValue(line);
+                if (value != null && LineAnnotationAspect.AUTHOR.equals(aspect.getId())) {
+                    return authorName(value);
+                }
+                return value;
             } catch (RuntimeException e) {
                 return "";
             }
+        }
+
+        /** The platform author aspect is "name &lt;email&gt;"; the gutter only needs the name. */
+        private static @NotNull String authorName(@NotNull String value) {
+            int emailStart = value.indexOf('<');
+            String name = emailStart > 0 ? value.substring(0, emailStart).trim() : value.trim();
+            return name.isEmpty() ? value : name;
         }
 
         @Override
@@ -2041,7 +2052,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 return null;
             }
             try {
-                return aspect.getTooltipText(line);
+                String tooltip = aspect.getTooltipText(line);
+                if (tooltip != null && LineAnnotationAspect.AUTHOR.equals(aspect.getId())) {
+                    return authorName(tooltip);
+                }
+                return tooltip;
             } catch (RuntimeException e) {
                 return null;
             }

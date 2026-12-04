@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.12.2</version>
+    <version>1.12.3</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.12.3：Git Blame 作者列只显示名字，去掉 &lt;email&gt; 后缀，tooltip 同样。</li>
             <li>1.12.2：补齐诊断日志：面板版本、每次快照、连续视图创建/刷新/销毁、滚动记录与恢复结果、定位、Blame 加载/挂载/失效、位置保存与恢复。</li>
             <li>1.12.1：阅读位置持久化改为 300ms 防抖并在工具窗隐藏时立即落盘，增加恢复/保存日志；修复部分场景下位置只存在内存。</li>
             <li>1.12.0：左右 diff 中间的分隔栏显示每行 Git Blame 日期与作者（与 IDE 自带 Git 注解一致），按可见块异步计算并缓存，可在「⋯」菜单关闭。</li>

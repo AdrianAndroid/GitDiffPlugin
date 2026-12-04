@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.zhaojian"
-version = "1.12.2"
+version = "1.12.3"
 
 repositories {
     mavenCentral()
