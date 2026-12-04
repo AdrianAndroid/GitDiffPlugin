@@ -84,6 +84,7 @@ import javax.swing.JPopupMenu;
 import javax.swing.JComponent;
 import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JTree;
 import javax.swing.KeyStroke;
 import javax.swing.Timer;
@@ -224,6 +225,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private BaseDiffService.Snapshot mySnapshot;
     private String myLoadedPath;
     private CombinedDiffComponentProcessor myCombinedProcessor;
+    private String myCombinedSignature;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -801,7 +803,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             updateDrawerUi();
             updateBanner(snapshot);
             if (myCombinedProcessor != null) {
-                refreshCombinedView();
+                String signature = combinedSignature(snapshot);
+                if (snapshot.manual || !signature.equals(myCombinedSignature)) {
+                    myCombinedSignature = signature;
+                    refreshCombinedView();
+                }
             }
         } else {
             myAllItems = List.of();
@@ -1632,6 +1638,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         processor.setBlocks(blocks);
+        myCombinedSignature = mySnapshot == null ? null : combinedSignature(mySnapshot);
         myCombinedProcessor = processor;
         myDiffHolder.add(processor.getComponent(), CARD_COMBINED);
         myDiffCards.show(myDiffHolder, CARD_COMBINED);
@@ -1661,22 +1668,61 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         return blocks;
     }
 
+    private @NotNull String combinedSignature(@NotNull BaseDiffService.Snapshot snapshot) {
+        StringBuilder builder = new StringBuilder();
+        builder.append(snapshot.repoPath).append('|').append(snapshot.baseHash).append('|')
+                .append(snapshot.includeWorkingTree).append('|');
+        for (Change change : snapshot.changes) {
+            builder.append(BaseDiffService.getChangePath(change, snapshot.repoPath)).append(':')
+                    .append(change.getFileStatus() == null ? "" : change.getFileStatus().getId()).append(';');
+        }
+        return builder.toString();
+    }
+
     /**
      * The combined viewer keeps lazy DiffRequest snapshots, so it must be handed fresh producers when
-     * a file or the working tree changes. The platform recreates the affected blocks in place.
+     * a file or the working tree changes. Preserve the vertical scroll position across the rebuild.
      */
     private void refreshCombinedView() {
         if (myDisposed || myCombinedProcessor == null) {
             return;
         }
         List<CombinedBlockProducer> blocks = createCombinedBlocks();
-        if (!blocks.isEmpty()) {
-            try {
-                myCombinedProcessor.setBlocks(blocks);
-            } catch (Exception e) {
-                LOG.warn("Base Diff: failed to refresh combined view", e);
+        if (blocks.isEmpty()) {
+            return;
+        }
+        JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
+        int scroll = scrollPane == null || scrollPane.getVerticalScrollBar() == null
+                ? -1 : scrollPane.getVerticalScrollBar().getValue();
+        try {
+            myCombinedProcessor.setBlocks(blocks);
+        } catch (Exception e) {
+            LOG.warn("Base Diff: failed to refresh combined view", e);
+            return;
+        }
+        if (scroll >= 0 && scrollPane != null) {
+            // setBlocks lays the new blocks out on the next EDT pass; restore after it settles.
+            SwingUtilities.invokeLater(() -> SwingUtilities.invokeLater(() -> {
+                if (!myDisposed && scrollPane.getVerticalScrollBar() != null) {
+                    scrollPane.getVerticalScrollBar().setValue(scroll);
+                }
+            }));
+        }
+    }
+
+    private static @Nullable JScrollPane findScrollPane(@Nullable Component component) {
+        if (component instanceof JScrollPane pane) {
+            return pane;
+        }
+        if (component instanceof java.awt.Container container) {
+            for (Component child : container.getComponents()) {
+                JScrollPane found = findScrollPane(child);
+                if (found != null) {
+                    return found;
+                }
             }
         }
+        return null;
     }
 
     private void disposeCombined() {
@@ -1690,6 +1736,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             LOG.warn("Base Diff: failed to dispose combined viewer", e);
         }
         myCombinedProcessor = null;
+        myCombinedSignature = null;
         myAllFilesButton.setText("连续滚动");
         myAllFilesButton.setToolTipText("在一个可滚动视图中连续查看所有文件（Show All Files In One Diff View）");
     }

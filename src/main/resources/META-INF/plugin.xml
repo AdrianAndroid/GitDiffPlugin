@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.10.4</version>
+    <version>1.10.5</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.10.5：连续滚动视图重建时保留滚动位置；变更列表无变化时不再无意义重建，Hide 后重开不会回到第一个文件。</li>
             <li>1.10.4：连续滚动视图在文件/编辑器变化时重建块，外部修改即时同步；不再只监听旧变更列表里的文件。</li>
             <li>1.10.3：在工具窗 Hide 和主窗口最小化事件发生时就收起抽屉，重开不再先显示再收起。</li>
             <li>1.10.2：文件抽屉不再恢复上次展开状态，工具窗打开、最小化/恢复时始终默认收起，避免闪一下。</li>
