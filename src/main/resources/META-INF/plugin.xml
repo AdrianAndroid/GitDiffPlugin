@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.12.0</version>
+    <version>1.12.1</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.12.1：阅读位置持久化改为 300ms 防抖并在工具窗隐藏时立即落盘，增加恢复/保存日志；修复部分场景下位置只存在内存。</li>
             <li>1.12.0：左右 diff 中间的分隔栏显示每行 Git Blame 日期与作者（与 IDE 自带 Git 注解一致），按可见块异步计算并缓存，可在「⋯」菜单关闭。</li>
             <li>1.11.6：「定位」按真实可视区域顶部计算当前文件，不再使用只在点选时更新的选中块，位置回滚后也不会定位到旧文件。</li>
             <li>1.11.5：阅读位置写入项目状态，IDE 重启后首次加载直接回到上次文件，不再从第一个开始；仅「重新加载」清除记录。</li>

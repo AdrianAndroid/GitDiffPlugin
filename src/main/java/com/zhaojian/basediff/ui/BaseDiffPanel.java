@@ -758,6 +758,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                                 && (type == ToolWindowManagerListener.ToolWindowManagerEventType.HideToolWindow
                                 || type == ToolWindowManagerListener.ToolWindowManagerEventType.ShowToolWindow)) {
                             collapseDrawerForHide();
+                            persistPositionNow();
                         }
                     }
                 });
@@ -2184,15 +2185,18 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         myPositionAlarm.cancelAllRequests();
-        myPositionAlarm.addRequest(() -> {
-            if (myDisposed || mySnapshot == null || mySnapshot.repoPath == null) {
-                return;
-            }
-            String path = myCombinedAnchorPath;
-            if (path != null) {
-                myService.setLastFile(mySnapshot.repoPath, path);
-            }
-        }, 800);
+        myPositionAlarm.addRequest(this::persistPositionNow, 300);
+    }
+
+    private void persistPositionNow() {
+        if (mySnapshot == null || mySnapshot.repoPath == null) {
+            return;
+        }
+        String path = myCombinedAnchorPath;
+        if (path != null) {
+            myService.setLastFile(mySnapshot.repoPath, path);
+            LOG.info("Base Diff: saved reading position " + path);
+        }
     }
 
     /**
@@ -2209,6 +2213,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             String saved = myService.getLastFile(mySnapshot.repoPath);
             if (saved != null && containsItem(saved)) {
                 myCombinedAnchorPath = saved;
+                LOG.info("Base Diff: resuming saved reading position " + saved);
+            } else {
+                LOG.info("Base Diff: no saved reading position (saved=" + saved + ")");
             }
         }
         List<CombinedBlockProducer> blocks = createCombinedBlocks();
