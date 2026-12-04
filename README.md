@@ -2,7 +2,7 @@
 
 Base Diff for Android Studio / DevEco Studio
 
-以**另一个分支**为基准，持续查看「当前工作区（含未提交改动）↔ 该分支最新提交」的累计 diff。
+顶部两个可搜索下拉框分别选择**基准分支**和**目标分支**，持续查看两个分支之间的累计 diff。目标分支默认为当前分支，此时右侧是当前工作区（含未提交改动）并可直接编辑；选择其他分支时右侧为该分支最新提交，只读。
 
 ## 解决的痛点
 
@@ -14,14 +14,14 @@ Base Diff for Android Studio / DevEco Studio
 
 本插件在**复用内置 diff 能力**的前提下补齐：
 
-- 只选一个对比分支，右侧始终展示当前工作区与它的累计 diff；
-- 对比分支按「项目 + 仓库 + 当前分支」持久化，切 tab、重启 IDE 不丢；
+- 两个分支点选即比，不必每次勾选两个提交；
+- 基准分支按仓库记忆，目标分支按「仓库 + 当前分支」记忆，切 tab、重启 IDE 不丢；
 - 代码保存/输入后 350ms 防抖实时同步，且保持当前文件、滚动位置和选中改动；
 - 全部文件可在工具窗内连续下滑，右侧可直接编辑并用 `>>` 回退单处改动。
 
 ## 产品范围
 
-当前版本**只做分支对比**：不做基点提交、不做提交历史选择、不做快速预设。基点的后续方案以后再单独讨论。
+当前版本**只做分支对比**：不做提交级基点、不做提交历史选择、不做快速预设。基点的后续方案以后再单独讨论。
 
 ## 项目文档
 
@@ -30,16 +30,17 @@ Base Diff for Android Studio / DevEco Studio
 
 ## 功能
 
-- **工具窗 Base Diff**：仓库选择、对比分支选择（可搜索本地/远程分支，完整名称不截断）
+- **工具窗 Base Diff**：仓库选择 + 基准/目标两个可搜索下拉框（固定宽度，本地/远程分支完整名称）
 - **文件树**：按目录分组，显示 M/A/D 状态与 `+/-` 行数，支持路径过滤；超过 400 个文件自动切为扁平列表，避免展开卡顿
-- **内嵌 diff**：平台 `DiffRequestPanel`，带代码语法高亮（ArkTS `.ets` 额外按 `ExtendTypeScript` 语言回退）；双击文件可打开标准 Diff 窗口（并排/统一、忽略空白、前后文件导航等全部可用）
-- **工作区对比**：固定对比当前工作区与该分支最新提交，包含已暂存、未暂存和未跟踪文件；右侧可直接编辑，左侧 `>>` 可回退单处改动，编辑/回退约 1 秒后自动写回文件（也可点「保存」立即写回）
+- **内嵌 diff**：平台 `DiffRequestPanel`，带代码语法高亮（DevEco 中 ArkTS `.ets` 按 `ExtendTypeScript` 语言，AS 中暂无该语言插件）；双击文件可打开标准 Diff 窗口（并排/统一、忽略空白、前后文件导航等全部可用）
+- **目标为当前分支**：对比基准分支最新提交 ↔ 当前工作区（含已暂存、未暂存和未跟踪文件）；右侧可直接编辑，`>>` 可回退单处改动，编辑/回退约 1 秒后自动写回文件（也可点「保存」立即写回）
+- **目标为其他分支**：对比两个分支最新提交，右侧只读
 - **全部同屏 / 连续下滑**：「同屏」按钮直接在工具窗内切换为平台 `CombinedDiffViewer`，所有文件按块连续向下滚动，块内容按需懒加载；再次点击回到单文件
 - **紧凑界面**：顶栏单行布局，快照/刷新收进「⋯」二级菜单，无横幅占位，diff 区默认占 73% 宽度
 - **实时同步**：工作区文件保存或编辑器内输入后 350ms 防抖，把最新内容同步到已打开的 diff；新提交到达时更新列表和「N 个提交」提示，但当前 diff 与阅读位置保持不变；点击「刷新」或勾选「快照」完全手动
 - **性能**：过滤输入 150ms 防抖、已加载 diff 使用 24 项 LRU 缓存、大变更集扁平化、超大文件不创建可编辑文档
-- **失效检测**：对比分支被删除时显示明确提示并引导重新选择
-- **多仓库**：Android 多 module 多 Git root 时分别记忆对比分支
+- **失效检测**：基准/目标分支被删除时显示明确提示并引导重新选择
+- **多仓库**：Android 多 module 多 Git root 时分别记忆分支选择
 
 ## 构建
 
@@ -55,7 +56,7 @@ Base Diff for Android Studio / DevEco Studio
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.6.0.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.7.0.zip`
 
 ## 安装
 
@@ -67,16 +68,17 @@ DevEco Studio 同样在 Settings → Plugins → Install Plugin from Disk… 选
 
 1. 打开使用 Git 的项目；
 2. 打开 `View → Tool Windows → Base Diff`；
-3. 选择对比分支：
-   - 工具窗内点「选择对比分支…」；
-   - 在弹窗中搜索并选择另一个本地或远程分支；
-   - 默认会优先建议当前分支的上游跟踪分支，否则回退到 main/develop/master。
+3. 选择分支：
+   - 顶部「基准」下拉框选择左侧分支，默认优先建议当前分支的上游跟踪分支，否则回退到 main/develop/master；
+   - 顶部「目标」下拉框默认当前分支；
+   - 两个下拉框都支持输入搜索、单点选择。
 
-左侧是该分支最新提交，右侧是你的当前工作区；切换当前分支时会自动恢复该分支上次选择的对比分支。
+目标为当前分支时，左侧是基准分支最新提交，右侧是你的当前工作区并可直接编辑；目标为其他分支时，两侧都是分支最新提交，右侧只读。
 
 ## 语义说明
 
-- 固定使用 **分支最新提交..工作区** 的 diff；未跟踪文件按新增文件展示（遵循 `.gitignore`）。
+- 目标为当前分支时使用 **基准分支最新提交..工作区** 的 diff；未跟踪文件按新增文件展示（遵循 `.gitignore`）。
+- 目标为其他分支时使用 **基准分支最新提交..目标分支最新提交** 的 diff，右栏只读。
 - 不做提交级基点，不提供双提交选择；后续版本再讨论基点能力。
 - `since-build=261`、`until-build=262.*`，同一产物用于 DevEco Studio 261 与 Android Studio 262。
 
@@ -84,8 +86,9 @@ DevEco Studio 同样在 Settings → Plugins → Install Plugin from Disk… 选
 
 - Plugin Verifier 1.411 指向本机 Android Studio 2026.2.2：**Compatible**（可动态启用/禁用）
 - Plugin Verifier 1.411 指向本机 DevEco Studio 26.0.0.851（Platform 261）：**Compatible**
-- 已在真实 AS 中走查：文件树与行统计、内嵌 side-by-side diff（含语法高亮）、持久化重启恢复、工作区模式（未跟踪文件、右侧编辑、`>>` 自动写回）；历史基点选择已在 1.6.0 移除
-- 1.6.0：产品收敛为分支对比，移除基点/提交列表/快速预设，重做分支弹窗与顶栏；ArkTS 高亮、实时同步、阅读位置保持、全部文件连续滚动仍保留。Java 21 字节码、`since-build=261`、`until-build=262.*`，已用 DevEco 自带类路径编译并在 DevEco 261/AS 262 上通过 Plugin Verifier；未抢占 IDE 焦点做视觉走查
+- 已在真实 AS 中走查：文件树与行统计、内嵌 side-by-side diff、持久化重启恢复、工作区模式（未跟踪文件、右侧编辑、`>>` 自动写回）；基点选择已在 1.6.0 移除
+- 1.7.0：顶栏改为「基准分支 + 目标分支」双下拉（固定宽度、可搜索）；目标为当前分支时可编辑，其他分支只读；分支引用解析移出 EDT。Java 21 字节码、`since-build=261`、`until-build=262.*`，已用 DevEco 自带类路径编译，AS 262 实机启动加载成功
+- 1.6.0：产品收敛为分支对比，移除基点/提交列表/快速预设；ArkTS 高亮、实时同步、阅读位置保持、全部文件连续滚动仍保留
 - 验收明细见[需求归档](docs/01-需求归档.md#6-验收标准与实测结果)；踩坑与验证方法见[经验总结](docs/02-经验总结.md)
 
 ## 开发
@@ -102,10 +105,10 @@ DevEco Studio 同样在 Settings → Plugins → Install Plugin from Disk… 选
 
 ```
 src/main/java/com/zhaojian/basediff/
-├── BaseDiffService.java          # 基点解析、diff 计算、自动刷新
-├── state/BaseDiffState.java      # 项目级持久化（repo + branch → base）
+├── BaseDiffService.java          # 分支解析、diff 计算、自动刷新
+├── state/BaseDiffState.java      # 项目级持久化（基准分支 / 目标分支）
 ├── ui/BaseDiffToolWindowFactory.java
 ├── ui/BaseDiffPanel.java         # 工具窗 UI（复用平台 diff 组件）
-├── ui/BaseCommitPickerDialog.java
-└── actions/                      # Git Log 右键与 Tools 菜单入口
+├── ui/BranchPickerPopup.java     # 基准/目标分支可搜索下拉
+└── actions/                      # Tools 菜单入口
 ```

@@ -1,21 +1,22 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.6.0</version>
+    <version>1.7.0</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
-    <description><![CDATA[Base Diff compares the current working tree (including uncommitted changes) against another branch and keeps the view up to date in Android Studio and DevEco Studio.
-        <p>以另一个分支为基准，持续查看「当前工作区（含未提交改动）↔ 该分支最新提交」的累计 diff。</p>
+    <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
+        <p>顶部两个可搜索下拉框分别选择「基准分支」和「目标分支」。目标分支默认为当前分支，此时右侧是当前工作区（含未提交改动），可直接编辑并用 &gt;&gt; 回退单处改动；选择其他分支时右侧为该分支最新提交，只读。</p>
         <p>解决内置 Compare Versions 的痛点：</p>
         <ul>
-            <li>只需选一个对比分支，不必每次勾选两个提交；</li>
-            <li>对比分支按仓库和当前分支记忆，切 tab、重启 IDE 不丢失；</li>
+            <li>两个分支点选即比，不必每次勾选两个提交；</li>
+            <li>分支选择按仓库和当前分支记忆，切 tab、重启 IDE 不丢失；</li>
             <li>代码保存或输入后自动同步，同时保持当前文件与阅读位置；</li>
             <li>可在工具窗内连续下滑所有文件，或直接编辑右侧并回退单处改动。</li>
         </ul>
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.7.0：顶栏改为「基准分支 + 目标分支」双下拉，支持搜索；目标为当前分支时可编辑，其他分支只读；修复启动时在 EDT 解析分支引用。</li>
             <li>1.6.0：产品收敛为「当前工作区 vs 对比分支」；移除基点提交/提交列表/快速预设；重做分支选择弹窗与顶栏布局。</li>
         </ul>
     ]]></change-notes>

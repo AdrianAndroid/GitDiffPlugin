@@ -29,8 +29,12 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
     public static final class RepoState {
         /** Legacy commit-based bases, kept for state compatibility. */
         public Map<String, String> baseByBranch = new LinkedHashMap<>();
-        /** current branch -> branch to compare against (working tree vs that branch). */
+        /** Legacy single-branch comparison, kept for state compatibility. */
         public Map<String, String> compareBranchByBranch = new LinkedHashMap<>();
+        /** Left side of the comparison: the baseline branch. */
+        public String baseBranch;
+        /** current branch -> right side of the comparison (defaults to the current branch). */
+        public Map<String, String> targetBranchByBranch = new LinkedHashMap<>();
     }
 
     private State myState = new State();
@@ -100,6 +104,42 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
             return Map.of();
         }
         return new LinkedHashMap<>(rs.baseByBranch);
+    }
+
+    public synchronized @Nullable String getBaseBranch(@NotNull String repoPath) {
+        RepoState rs = myState.repos.get(repoPath);
+        if (rs == null || rs.baseBranch == null || rs.baseBranch.isBlank()) {
+            return null;
+        }
+        return rs.baseBranch;
+    }
+
+    public synchronized void setBaseBranch(@NotNull String repoPath, @Nullable String branch) {
+        RepoState rs = myState.repos.computeIfAbsent(repoPath, k -> new RepoState());
+        rs.baseBranch = branch == null || branch.isBlank() ? null : branch;
+    }
+
+    public synchronized @Nullable String getTargetBranch(@NotNull String repoPath, @NotNull String currentBranch) {
+        RepoState rs = myState.repos.get(repoPath);
+        if (rs == null || rs.targetBranchByBranch == null) {
+            return null;
+        }
+        String branch = rs.targetBranchByBranch.get(currentBranch);
+        return branch == null || branch.isBlank() ? null : branch;
+    }
+
+    public synchronized void setTargetBranch(@NotNull String repoPath,
+                                             @NotNull String currentBranch,
+                                             @Nullable String targetBranch) {
+        RepoState rs = myState.repos.computeIfAbsent(repoPath, k -> new RepoState());
+        if (rs.targetBranchByBranch == null) {
+            rs.targetBranchByBranch = new LinkedHashMap<>();
+        }
+        if (targetBranch == null || targetBranch.isBlank()) {
+            rs.targetBranchByBranch.remove(currentBranch);
+        } else {
+            rs.targetBranchByBranch.put(currentBranch, targetBranch);
+        }
     }
 
     public synchronized @Nullable String getLastRepoPath() {
