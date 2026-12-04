@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.10.1</version>
+    <version>1.10.2</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.10.2：文件抽屉不再恢复上次展开状态，工具窗打开、最小化/恢复时始终默认收起，避免闪一下。</li>
             <li>1.10.1：diff 编辑实时镜像到普通编辑器并自动保存；移除保存按钮；钉住时左右分栏；Alt+↑/↓ 切换文件；鼠标移出自动收起抽屉。</li>
             <li>1.10.0：变更文件树改为悬浮抽屉，diff 默认全宽；顶栏「文件」或 Alt+B 开合，可钉住，宽度可拖拽并记忆。</li>
             <li>1.9.0：Base Diff 右侧编辑支持 Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 重做；撤销内容会自动写回文件。</li>

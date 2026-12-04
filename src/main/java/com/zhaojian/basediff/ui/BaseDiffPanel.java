@@ -230,7 +230,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myMirrorAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myStatusAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
-        myDrawerExpanded = myService.isFileDrawerExpanded();
+        // Always open collapsed: restoring the expanded drawer caused a visible flash every time
+        // the tool window was shown or restored from minimize.
+        myDrawerExpanded = false;
         myDrawerPinned = myService.isFileDrawerPinned();
         myDrawerWidth = myService.getFileDrawerWidth();
 
@@ -275,6 +277,21 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
 
         myFileDrawer.setVisible(myDrawerExpanded);
+        addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override
+            public void componentShown(java.awt.event.ComponentEvent event) {
+                if (!myDrawerPinned && myDrawerExpanded) {
+                    setFileDrawerExpanded(false, true, false);
+                }
+            }
+
+            @Override
+            public void componentHidden(java.awt.event.ComponentEvent event) {
+                if (!myDrawerPinned && myDrawerExpanded) {
+                    setFileDrawerExpanded(false, true, false);
+                }
+            }
+        });
         add(createTopBar(), BorderLayout.NORTH);
         JPanel body = new JPanel(new BorderLayout());
         myOverlayBody = createOverlayBody();
