@@ -3,7 +3,6 @@ package com.zhaojian.basediff.actions;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
@@ -31,8 +30,6 @@ import org.jetbrains.annotations.Nullable;
  * so this entry point does not ask the user to choose anything.
  */
 public final class OpenFileBaseDiffAction extends DumbAwareAction {
-
-    private static final Logger LOG = Logger.getInstance(OpenFileBaseDiffAction.class);
 
     @Override
     public void actionPerformed(@NotNull AnActionEvent event) {
@@ -66,14 +63,6 @@ public final class OpenFileBaseDiffAction extends DumbAwareAction {
         // entry silently disappears in views whose data keys we did not recognise.
         event.getPresentation().setVisible(true);
         event.getPresentation().setEnabled(enabled);
-        if (!enabled && project != null) {
-            LOG.info("Base Diff menu context: vf=" + (event.getData(CommonDataKeys.VIRTUAL_FILE) != null)
-                    + ", vcsVf=" + (event.getData(VcsDataKeys.VCS_VIRTUAL_FILE) != null)
-                    + ", filePath=" + (event.getData(VcsDataKeys.FILE_PATH) != null)
-                    + ", currentChange=" + (event.getData(VcsDataKeys.CURRENT_CHANGE) != null)
-                    + ", selectedChanges=" + (event.getData(VcsDataKeys.SELECTED_CHANGES) != null)
-                    + ", place=" + event.getPlace());
-        }
     }
 
     /**

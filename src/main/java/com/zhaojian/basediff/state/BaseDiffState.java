@@ -24,6 +24,10 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
         public String lastRepoPath;
         /** Compare the base with the working tree (including uncommitted changes) instead of HEAD. */
         public Boolean includeWorkingTree;
+        /** Changed-files tree as a floating drawer over the diff. */
+        public Boolean fileDrawerExpanded;
+        public Boolean fileDrawerPinned;
+        public Integer fileDrawerWidth;
     }
 
     public static final class RepoState {
@@ -156,5 +160,30 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
 
     public synchronized void setIncludeWorkingTree(boolean includeWorkingTree) {
         myState.includeWorkingTree = includeWorkingTree;
+    }
+
+    public synchronized boolean isFileDrawerExpanded() {
+        return Boolean.TRUE.equals(myState.fileDrawerExpanded);
+    }
+
+    public synchronized void setFileDrawerExpanded(boolean expanded) {
+        myState.fileDrawerExpanded = expanded;
+    }
+
+    public synchronized boolean isFileDrawerPinned() {
+        return Boolean.TRUE.equals(myState.fileDrawerPinned);
+    }
+
+    public synchronized void setFileDrawerPinned(boolean pinned) {
+        myState.fileDrawerPinned = pinned;
+    }
+
+    public synchronized int getFileDrawerWidth() {
+        Integer width = myState.fileDrawerWidth;
+        return width == null ? 360 : Math.max(240, Math.min(width, 900));
+    }
+
+    public synchronized void setFileDrawerWidth(int width) {
+        myState.fileDrawerWidth = Math.max(240, Math.min(width, 900));
     }
 }

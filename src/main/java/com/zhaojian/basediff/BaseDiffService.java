@@ -336,6 +336,30 @@ public final class BaseDiffService implements Disposable {
         return branch.getName();
     }
 
+    public boolean isFileDrawerExpanded() {
+        return myState.isFileDrawerExpanded();
+    }
+
+    public void setFileDrawerExpanded(boolean expanded) {
+        myState.setFileDrawerExpanded(expanded);
+    }
+
+    public boolean isFileDrawerPinned() {
+        return myState.isFileDrawerPinned();
+    }
+
+    public void setFileDrawerPinned(boolean pinned) {
+        myState.setFileDrawerPinned(pinned);
+    }
+
+    public int getFileDrawerWidth() {
+        return myState.getFileDrawerWidth();
+    }
+
+    public void setFileDrawerWidth(int width) {
+        myState.setFileDrawerWidth(width);
+    }
+
     public boolean isSnapshotMode() {
         return mySnapshotMode;
     }

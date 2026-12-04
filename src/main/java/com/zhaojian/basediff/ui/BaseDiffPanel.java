@@ -57,7 +57,6 @@ import com.intellij.openapi.vcs.changes.actions.diff.ChangeDiffRequestProducer;
 import com.intellij.ui.ColoredTreeCellRenderer;
 import com.intellij.ui.DocumentAdapter;
 import com.intellij.ui.JBColor;
-import com.intellij.ui.JBSplitter;
 import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
@@ -71,6 +70,7 @@ import git4idea.repo.GitRepository;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JCheckBoxMenuItem;
@@ -78,6 +78,7 @@ import javax.swing.JMenuItem;
 import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.JComponent;
+import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
 import javax.swing.JTree;
 import javax.swing.KeyStroke;
@@ -93,6 +94,8 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.FlowLayout;
 import java.awt.Component;
+import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.KeyboardFocusManager;
 import java.awt.KeyEventDispatcher;
 import java.awt.event.InputEvent;
@@ -103,6 +106,7 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.MouseMotionAdapter;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -139,6 +143,17 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final JCheckBoxMenuItem mySnapshotCheck;
     private final JButton mySaveButton;
     private final JButton myMoreButton;
+    private final JButton myDrawerButton;
+    private final JButton myDrawerPinButton;
+    private final JBLabel myDrawerTitle;
+    private final JPanel myFileDrawer;
+    private final Alarm myDrawerAlarm;
+    private JComponent myOverlayBody;
+    private boolean myDrawerExpanded;
+    private boolean myDrawerPinned;
+    private int myDrawerWidth;
+    private int myDrawerDragStartX;
+    private int myDrawerDragStartWidth;
     private final JButton myAllFilesButton;
     private final JPanel myBanner;
     private final JBLabel myBannerLabel;
@@ -196,6 +211,15 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myEditableAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myFilterAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myDrawerExpanded = myService.isFileDrawerExpanded();
+        myDrawerPinned = myService.isFileDrawerPinned();
+        myDrawerWidth = myService.getFileDrawerWidth();
+
+        myDrawerButton = new JButton();
+        myDrawerButton.setToolTipText("展开/收起变更文件列表（Alt+B）");
+        myDrawerPinButton = new JButton();
+        myDrawerTitle = new JBLabel();
 
         myBaseBranchButton = createBranchButton("基准分支");
         myTargetBranchButton = createBranchButton("目标分支");
@@ -221,6 +245,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myTree.setShowsRootHandles(true);
         myTree.setCellRenderer(new ChangeTreeRenderer());
         myTree.getSelectionModel().setSelectionMode(TreeSelectionModel.SINGLE_TREE_SELECTION);
+        myFileDrawer = createFileDrawer();
 
         myDiffCards = new CardLayout();
         myDiffHolder = new JPanel(myDiffCards);
@@ -233,10 +258,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myDiffHolder.add(myDiffPanel.getComponent(), CARD_DIFF);
         }
 
+        myFileDrawer.setVisible(myDrawerExpanded);
         add(createTopBar(), BorderLayout.NORTH);
         JPanel body = new JPanel(new BorderLayout());
-        body.add(createSplitter(), BorderLayout.CENTER);
+        myOverlayBody = createOverlayBody();
+        body.add(myOverlayBody, BorderLayout.CENTER);
         add(body, BorderLayout.CENTER);
+        updateDrawerUi();
 
         installListeners();
         Toolkit.getDefaultToolkit().addAWTEventListener(myMouseNavListener, AWTEvent.MOUSE_EVENT_MASK);
@@ -253,6 +281,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         left.setOpaque(false);
+        left.add(myDrawerButton);
         left.add(myBaseBranchButton);
         left.add(myTargetBranchButton);
 
@@ -285,21 +314,162 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         return myBanner;
     }
 
-    private @NotNull JComponent createSplitter() {
-        JPanel left = new JPanel(new BorderLayout());
-        left.add(myFilterField, BorderLayout.NORTH);
-        left.add(new JBScrollPane(myTree), BorderLayout.CENTER);
+    private @NotNull JPanel createFileDrawer() {
+        JPanel header = new JPanel(new BorderLayout(6, 0));
+        header.setOpaque(false);
+        header.setBorder(JBUI.Borders.empty(4, 8));
+        myDrawerTitle.setForeground(JBColor.GRAY);
+        header.add(myDrawerTitle, BorderLayout.WEST);
 
-        JBSplitter splitter = new JBSplitter(false, 0.27f);
-        splitter.setSplitterProportionKey("BaseDiff.splitter");
-        splitter.setFirstComponent(left);
-        splitter.setSecondComponent(myDiffHolder);
-        return splitter;
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        actions.setOpaque(false);
+        myDrawerPinButton.setToolTipText("钉住后选择文件不自动收起");
+        myDrawerPinButton.addActionListener(e -> toggleDrawerPin());
+        JButton close = new JButton("×");
+        close.setToolTipText("收起文件列表");
+        close.addActionListener(e -> setFileDrawerExpanded(false, true));
+        actions.add(myDrawerPinButton);
+        actions.add(close);
+        header.add(actions, BorderLayout.EAST);
+
+        JPanel body = new JPanel(new BorderLayout());
+        body.setOpaque(false);
+        body.add(myFilterField, BorderLayout.NORTH);
+        body.add(new JBScrollPane(myTree), BorderLayout.CENTER);
+
+        JPanel handle = new JPanel();
+        handle.setOpaque(false);
+        handle.setCursor(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR));
+        handle.setPreferredSize(new Dimension(6, 0));
+        installDrawerResize(handle);
+
+        JPanel drawer = new JPanel(new BorderLayout());
+        drawer.setOpaque(true);
+        drawer.setBackground(JBColor.background());
+        drawer.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, JBColor.border()));
+        drawer.add(header, BorderLayout.NORTH);
+        drawer.add(body, BorderLayout.CENTER);
+        drawer.add(handle, BorderLayout.EAST);
+        return drawer;
+    }
+
+    private void installDrawerResize(@NotNull JPanel handle) {
+        handle.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent event) {
+                myDrawerDragStartX = event.getXOnScreen();
+                myDrawerDragStartWidth = myDrawerWidth;
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                myService.setFileDrawerWidth(myDrawerWidth);
+            }
+        });
+        handle.addMouseMotionListener(new MouseMotionAdapter() {
+            @Override
+            public void mouseDragged(MouseEvent event) {
+                int max = myOverlayBody == null ? 900 : Math.max(240, myOverlayBody.getWidth() - 80);
+                myDrawerWidth = Math.max(240, Math.min(max, myDrawerDragStartWidth + event.getXOnScreen() - myDrawerDragStartX));
+                if (myOverlayBody != null) {
+                    myOverlayBody.revalidate();
+                    myOverlayBody.repaint();
+                }
+            }
+        });
+    }
+
+    private @NotNull JComponent createOverlayBody() {
+        DrawerOverlay overlay = new DrawerOverlay();
+        overlay.setOpaque(false);
+        overlay.add(myDiffHolder, JLayeredPane.DEFAULT_LAYER);
+        overlay.add(myFileDrawer, JLayeredPane.PALETTE_LAYER);
+        return overlay;
+    }
+
+    private final class DrawerOverlay extends JLayeredPane {
+        @Override
+        public void doLayout() {
+            int width = getWidth();
+            int height = getHeight();
+            if (width <= 0 || height <= 0) {
+                return;
+            }
+            myDiffHolder.setBounds(0, 0, width, height);
+            int max = Math.max(240, Math.min(width - 80, 900));
+            int drawerWidth = Math.max(240, Math.min(myDrawerWidth, max));
+            myFileDrawer.setBounds(0, 0, drawerWidth, height);
+        }
+    }
+
+    private void toggleFileDrawer() {
+        setFileDrawerExpanded(!myDrawerExpanded, true);
+    }
+
+    private void setFileDrawerExpanded(boolean expanded, boolean persist) {
+        myDrawerExpanded = expanded;
+        if (persist) {
+            myService.setFileDrawerExpanded(expanded);
+        }
+        if (expanded) {
+            myDrawerAlarm.cancelAllRequests();
+        }
+        myFileDrawer.setVisible(expanded);
+        if (myOverlayBody != null) {
+            myOverlayBody.revalidate();
+            myOverlayBody.repaint();
+        }
+        updateDrawerUi();
+    }
+
+    private void toggleDrawerPin() {
+        myDrawerPinned = !myDrawerPinned;
+        myService.setFileDrawerPinned(myDrawerPinned);
+        if (myDrawerPinned) {
+            myDrawerAlarm.cancelAllRequests();
+        }
+        updateDrawerUi();
+    }
+
+    private void updateDrawerUi() {
+        if (myDrawerButton == null) {
+            return;
+        }
+        int count = myAllItems.size();
+        myDrawerButton.setText((myDrawerExpanded ? "文件 ▾" : "文件 ▸")
+                + (count > 0 ? " " + count : ""));
+        myDrawerButton.setToolTipText((myDrawerExpanded ? "收起" : "展开")
+                + "变更文件列表（Alt+B）");
+        myDrawerTitle.setText(count > 0 ? "变更文件 (" + count + ")" : "变更文件");
+        myDrawerPinButton.setText(myDrawerPinned ? "已钉住" : "钉住");
+        myDrawerPinButton.setToolTipText(myDrawerPinned
+                ? "已钉住：选择文件后保持展开"
+                : "钉住：选择文件后不自动收起");
+    }
+
+    /**
+     * Selecting a file should reveal the full-width diff right away, unless the user pinned the
+     * drawer. The small delay lets the diff finish loading first.
+     */
+    private void scheduleDrawerAutoCollapse() {
+        if (!myDrawerExpanded || myDrawerPinned || myDisposed) {
+            return;
+        }
+        myDrawerAlarm.cancelAllRequests();
+        myDrawerAlarm.addRequest(() -> {
+            if (!myDisposed && !myDrawerPinned && myDrawerExpanded) {
+                setFileDrawerExpanded(false, true);
+            }
+        }, 220);
     }
 
     // ---------------------------------------------------------------- listeners
 
     private void installListeners() {
+        myDrawerButton.addActionListener(e -> toggleFileDrawer());
+        registerKeyboardAction(e -> toggleFileDrawer(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_B, InputEvent.ALT_DOWN_MASK),
+                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
         myBaseBranchButton.addActionListener(e -> chooseBranch(true));
         myTargetBranchButton.addActionListener(e -> chooseBranch(false));
         myUpdateButton.addActionListener(e -> myService.requestRefresh(true));
@@ -455,6 +625,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myChangedPaths = changedPaths;
             myAllItems = items;
             String pendingFile = myService.consumePendingFilePath();
+            if (pendingFile != null) {
+                setFileDrawerExpanded(true, true);
+            }
             if (pendingFile != null && !myFilterField.getText().isBlank()) {
                 myFilterField.setText("");
             }
@@ -465,6 +638,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (myAllItems.isEmpty()) {
                 clearDiff(snapshot.message == null ? "两个分支之间没有文件变更" : snapshot.message);
             }
+            updateDrawerUi();
             updateBanner(snapshot);
         } else {
             myAllItems = List.of();
@@ -578,6 +752,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myTargetBranchButton.setEnabled(hasRepos);
         mySaveButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && snapshot.includeWorkingTree);
         myAllFilesButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
+        myDrawerButton.setEnabled(snapshot.status == BaseDiffService.Status.READY && !snapshot.changes.isEmpty());
 
         String baseBranch = snapshot.baseBranch == null || snapshot.baseBranch.isEmpty()
                 ? "选择基准分支" : snapshot.baseBranch;
@@ -654,6 +829,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         myLiveAlarm.cancelAllRequests();
+        myDrawerAlarm.cancelAllRequests();
         myLiveAlarm.addRequest(() -> {
             if (myDisposed) {
                 return;
@@ -965,6 +1141,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myDiffPanel.setRequest(cached);
             myLoadedPath = item.relPath;
             recordNavigation(item.relPath);
+            scheduleDrawerAutoCollapse();
             return;
         }
         myLoadedPath = null;
@@ -1006,6 +1183,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                         myDiffPanel.setRequest(finalRequest);
                         myLoadedPath = relPath;
                         recordNavigation(relPath);
+                        scheduleDrawerAutoCollapse();
                     } else {
                         clearDiff(finalError == null ? "没有可用的 diff" : finalError);
                     }
@@ -1532,6 +1710,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
         myLiveAlarm.cancelAllRequests();
+        myDrawerAlarm.cancelAllRequests();
         myPendingEdits.clear();
         myRequestCache.clear();
     }
