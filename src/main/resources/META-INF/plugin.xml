@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.12.7</version>
+    <version>1.12.8</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.12.8：Git Blame 默认关闭；右键菜单开关改为直接向平台 diff 菜单组追加，修复菜单里看不到入口的问题。</li>
             <li>1.12.7：Git Blame 开关状态持久化：显示就一直显示，关闭就一直关闭，重启 IDE / 新建工具窗都沿用上次选择。</li>
             <li>1.12.6：Git Blame 开关统一收进 diff 右键菜单，不再在工具窗「⋯」菜单重复出现。</li>
             <li>1.12.5：diff 编辑区右键菜单底部新增「显示/隐藏 Git Blame 日期/作者」，与折叠、空白、高亮等选项放在一起。</li>

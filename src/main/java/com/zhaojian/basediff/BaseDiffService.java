@@ -358,11 +358,11 @@ public final class BaseDiffService implements Disposable {
     }
 
     public boolean isShowBlame() {
-        return PropertiesComponent.getInstance().getBoolean(SHOW_BLAME_KEY, true);
+        return PropertiesComponent.getInstance().getBoolean(SHOW_BLAME_KEY, false);
     }
 
     public void setShowBlame(boolean show) {
-        PropertiesComponent.getInstance().setValue(SHOW_BLAME_KEY, show, true);
+        PropertiesComponent.getInstance().setValue(SHOW_BLAME_KEY, show, false);
     }
 
     public int getFileDrawerWidth() {

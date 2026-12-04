@@ -1808,45 +1808,34 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     /**
-     * The diff viewer installs its own right-click menu (collapse, whitespace, highlighting). Wrap
-     * that handler so the blame toggle is available where the other diff options are, instead of
-     * only in the tool-window ⋯ menu.
+     * Add the blame toggle directly to the action group the diff viewer already installed for its
+     * right-click menu (collapse/whitespace/highlighting). Mutating that group is more reliable
+     * than replacing the popup handler, which other installed handlers can still shadow.
      */
     private void installBlamePopupAction(@NotNull Editor editor) {
         if (!(editor instanceof EditorImpl impl) || myBlamePopupHandlers.containsKey(editor)) {
             return;
         }
-        List<EditorPopupHandler> handlers = new ArrayList<>(impl.getPopupHandlers());
-        List<ContextMenuPopupHandler> menus = new ArrayList<>();
-        for (EditorPopupHandler handler : handlers) {
-            if (handler instanceof ContextMenuPopupHandler menu && !myBlamePopupHandlers.containsValue(menu)) {
-                menus.add(menu);
+        for (EditorPopupHandler handler : new ArrayList<>(impl.getPopupHandlers())) {
+            if (!(handler instanceof ContextMenuPopupHandler)) {
+                continue;
             }
-        }
-        if (menus.isEmpty()) {
-            return;
-        }
-        for (ContextMenuPopupHandler menu : menus) {
-            impl.uninstallPopupHandler(menu);
-        }
-        ContextMenuPopupHandler replacement = new ContextMenuPopupHandler() {
-            @Override
-            public @Nullable ActionGroup getActionGroup(@NotNull EditorMouseEvent event) {
-                DefaultActionGroup group = new DefaultActionGroup();
-                for (ContextMenuPopupHandler menu : menus) {
-                    ActionGroup original = menu.getActionGroup(event);
-                    if (original != null) {
-                        group.add(original);
-                    }
+            try {
+                java.lang.reflect.Field field = handler.getClass().getDeclaredField("myActionGroup");
+                field.setAccessible(true);
+                Object value = field.get(handler);
+                if (value instanceof DefaultActionGroup group) {
+                    group.addSeparator();
+                    group.add(new ToggleBlamePopupAction());
+                    myBlamePopupHandlers.put(editor, (ContextMenuPopupHandler) handler);
+                    LOG.info("Base Diff: blame toggle added to diff context menu ("
+                            + handler.getClass().getSimpleName() + ")");
+                    return;
                 }
-                group.addSeparator();
-                group.add(new ToggleBlamePopupAction());
-                return group;
+            } catch (ReflectiveOperationException e) {
+                LOG.info("Base Diff: cannot access diff popup group: " + e);
             }
-        };
-        impl.installPopupHandler(replacement);
-        myBlamePopupHandlers.put(editor, replacement);
-        LOG.info("Base Diff: blame toggle added to diff context menu");
+        }
     }
 
     private final class ToggleBlamePopupAction extends DumbAwareAction {
