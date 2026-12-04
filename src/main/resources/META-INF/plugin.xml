@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.8.3</version>
+    <version>1.8.4</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.8.4：修复 Git Log / 变更列表中「Base Diff」因数据键不同而隐藏；始终展示并补充 Change/FilePath 回退解析。</li>
             <li>1.8.3：Git Log 历史提交详情中的文件右键也提供「Base Diff」。</li>
             <li>1.8.2：提交/变更列表中的文件右键也提供「Base Diff」，支持已删除文件（按 FilePath 解析）。</li>
             <li>1.8.1：支持工具窗内的鼠标「后退/前进」侧键，在已查看过的 diff 文件之间前后切换；不抢占编辑器历史。</li>
