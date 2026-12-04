@@ -689,7 +689,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 if (event.getKeyCode() == KeyEvent.VK_ENTER) {
                     ChangeItem item = getSelectedItem();
                     if (item != null) {
-                        maybeLoadDiff(item, true);
+                        scrollToFileInCombined(item.relPath);
                     }
                 }
             }
@@ -792,11 +792,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (pendingFile != null && !myFilterField.getText().isBlank()) {
                 myFilterField.setText("");
             }
+            // Create the single continuous view before any selection/filter logic runs, otherwise
+            // selecting the first tree node starts a single-file diff load that later covers it.
+            ensureCombinedView();
             applyFilter(keepPath, snapshot.manual);
             if (pendingFile != null) {
                 selectLeafByPath(pendingFile);
             }
-            ensureCombinedView();
             if (pendingFile != null) {
                 String targetFile = pendingFile;
                 SwingUtilities.invokeLater(() -> SwingUtilities.invokeLater(
@@ -854,7 +856,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
 
         if (selected != null) {
-            maybeLoadDiff(selected, forceDiffReload || !selected.relPath.equals(myLoadedPath));
+            // With the continuous view there is nothing single-file to load here; selecting a file
+            // only scrolls the existing view. Filtering must never reset the reading position.
+            if (myCombinedProcessor == null) {
+                clearDiff("选择文件查看 diff");
+            }
+        } else if (myCombinedProcessor != null) {
+            // Keep the continuous view visible while the filter temporarily matches nothing.
         } else {
             String filterText = myFilterField.getText().trim();
             if (myAllItems.isEmpty()) {
