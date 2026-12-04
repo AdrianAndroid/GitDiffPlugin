@@ -2473,10 +2473,15 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         int scroll = -1;
         if (scrollPane != null && scrollPane.getVerticalScrollBar() != null) {
             int live = scrollPane.getVerticalScrollBar().getValue();
-            // Reuse the pending target: setBlocks already reset the live bar to 0, and the first
-            // restore is scheduled asynchronously.
-            scroll = myCombinedScrollTarget >= 0 ? myCombinedScrollTarget : live;
-            myCombinedScrollTarget = scroll;
+            if (myRestoringCombinedScroll && myCombinedScrollTarget >= 0) {
+                // A restore is already pending; setBlocks may have reset the live bar to 0.
+                scroll = myCombinedScrollTarget;
+            } else {
+                // No restore in flight: the live bar reflects the real position. The stored target
+                // can be stale after the platform clamps the scrollbar during layout.
+                scroll = live;
+                myCombinedScrollTarget = live;
+            }
         }
         LOG.info("Base Diff: refreshing continuous view, blocks=" + blocks.size()
                 + ", scrollTarget=" + scroll + ", anchor=" + anchor);
@@ -2506,7 +2511,20 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         if (attempt > 60) {
-            if (target > 0 && myCombinedAnchorPath != null) {
+            javax.swing.JScrollBar bar = scrollPane.getVerticalScrollBar();
+            int max = bar == null ? 0 : bar.getMaximum() - bar.getVisibleAmount();
+            if (bar != null && target > 0 && max > 0) {
+                // The rebuilt content is shorter than the old offset. Clamp to the closest valid
+                // offset instead of selecting a file anchor that may itself be stale (the old
+                // fallback could jump to the first file).
+                int clamped = Math.min(target, max);
+                bar.setValue(clamped);
+                myCombinedScrollTarget = clamped;
+                myRestoringCombinedScroll = false;
+                myScrollGuardUntil = System.currentTimeMillis() + 2500;
+                LOG.info("Base Diff: scroll restore clamped to " + clamped + " (target=" + target
+                        + ", max=" + max + ")");
+            } else if (target > 0 && myCombinedAnchorPath != null) {
                 // The rebuild never reached the old offset; keep the reading file instead of
                 // snapping back to the first one.
                 LOG.info("Base Diff: scroll restore fell back to " + myCombinedAnchorPath);
@@ -2514,7 +2532,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 myScrollGuardUntil = System.currentTimeMillis() + 2500;
                 scrollToFileInCombined(myCombinedAnchorPath);
             } else {
-                LOG.info("Base Diff: scroll restore gave up, target=" + target + ", anchor=null");
+                LOG.info("Base Diff: scroll restore gave up, target=" + target + ", anchor=null, max=" + max);
                 myRestoringCombinedScroll = false;
             }
             return;

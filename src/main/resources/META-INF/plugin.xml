@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.12.9</version>
+    <version>1.12.10</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.12.10：刷新时优先采用滚动条真实值，避免过期目标；恢复失败时按新内容高度钳制到最近合法偏移，不再回退到可能过期的文件锚点。</li>
             <li>1.12.9：修复位置回退错误跳到第一个文件：setBlocks 后 visibleRect 尚未布局为 0 时，改用滚动比例计算当前文件，不再误判为顶部文件。</li>
             <li>1.12.8：Git Blame 默认关闭；右键菜单开关改为直接向平台 diff 菜单组追加，修复菜单里看不到入口的问题。</li>
             <li>1.12.7：Git Blame 开关状态持久化：显示就一直显示，关闭就一直关闭，重启 IDE / 新建工具窗都沿用上次选择。</li>
