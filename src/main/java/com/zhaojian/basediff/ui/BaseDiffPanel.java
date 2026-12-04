@@ -253,6 +253,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private String myCombinedAnchorPath;
     /** True while setBlocks/recovery is moving the scrollbar programmatically. */
     private boolean myRestoringCombinedScroll;
+    /** Consecutive checks where the restored offset has stayed correct. */
+    private int myScrollStableAttempts;
+    /** Ignore programmatic 0-resets while the layout is still settling. */
+    private long myScrollGuardUntil;
 
     // ---- inline Git blame columns (date / author) shown in the middle gutter of side-by-side blocks
     private final Map<String, FileAnnotation> myBlameAnnotations = new HashMap<>();
@@ -2283,6 +2287,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             JScrollPane pane = findScrollPane(processor.getComponent());
             if (pane != null) {
                 myRestoringCombinedScroll = true;
+                myScrollStableAttempts = 0;
+                myScrollGuardUntil = System.currentTimeMillis() + 5000;
                 restoreCombinedScroll(pane, target, 0);
             }
         } else if (myCombinedAnchorPath != null && containsItem(myCombinedAnchorPath)) {
@@ -2307,7 +2313,29 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (myDisposed || myRestoringCombinedScroll || myCombinedProcessor != processor) {
                 return;
             }
-            myCombinedScrollTarget = pane.getVerticalScrollBar().getValue();
+            int value = pane.getVerticalScrollBar().getValue();
+            if (value == 0 && myCombinedScrollTarget > 0
+                    && System.currentTimeMillis() < myScrollGuardUntil) {
+                int target = myCombinedScrollTarget;
+                LOG.info("Base Diff: restored offset was reset to 0 programmatically, re-applying "
+                        + target);
+                // Re-apply once on the next event-loop turn; the final clamp after asynchronous
+                // block layout is what produced this event.
+                myRestoringCombinedScroll = true;
+                SwingUtilities.invokeLater(() -> {
+                    if (myDisposed) {
+                        myRestoringCombinedScroll = false;
+                        return;
+                    }
+                    javax.swing.JScrollBar bar = pane.getVerticalScrollBar();
+                    if (bar != null && bar.getValue() == 0) {
+                        bar.setValue(Math.min(target, bar.getMaximum()));
+                    }
+                    myRestoringCombinedScroll = false;
+                });
+                return;
+            }
+            myCombinedScrollTarget = value;
             String path = currentCombinedPath();
             if (path != null) {
                 myCombinedAnchorPath = path;
@@ -2385,6 +2413,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         if (scroll > 0 && scrollPane != null) {
             myRestoringCombinedScroll = true;
+            myScrollStableAttempts = 0;
+            myScrollGuardUntil = System.currentTimeMillis() + 5000;
             restoreCombinedScroll(scrollPane, scroll, 0);
         } else {
             myRestoringCombinedScroll = false;
@@ -2400,12 +2430,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (myDisposed) {
             return;
         }
-        if (attempt > 30) {
+        if (attempt > 60) {
             if (target > 0 && myCombinedAnchorPath != null) {
                 // The rebuild never reached the old offset; keep the reading file instead of
                 // snapping back to the first one.
                 LOG.info("Base Diff: scroll restore fell back to " + myCombinedAnchorPath);
                 myRestoringCombinedScroll = false;
+                myScrollGuardUntil = System.currentTimeMillis() + 2500;
                 scrollToFileInCombined(myCombinedAnchorPath);
             } else {
                 LOG.info("Base Diff: scroll restore gave up, target=" + target + ", anchor=null");
@@ -2426,11 +2457,27 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (bar.getValue() != effective) {
                 bar.setValue(effective);
             }
-            if (bar.getValue() == effective && bar.getMaximum() >= target) {
-                myCombinedScrollTarget = target;
-                myRestoringCombinedScroll = false;
-                LOG.info("Base Diff: scroll restored to " + target + " after " + attempt + " attempt(s)");
-                return;
+            boolean stable = bar.getValue() == effective && bar.getMaximum() >= target;
+            if (stable) {
+                myScrollStableAttempts++;
+                if (myScrollStableAttempts == 1) {
+                    LOG.info("Base Diff: scroll restored to " + target + " after " + attempt + " attempt(s)");
+                }
+                // Keep verifying for a while: async block layout may shrink the content later and
+                // clamp the value back to 0 even though it matched once.
+                if (myScrollStableAttempts >= 10) {
+                    myCombinedScrollTarget = target;
+                    myRestoringCombinedScroll = false;
+                    myScrollGuardUntil = System.currentTimeMillis() + 2500;
+                    LOG.info("Base Diff: scroll stable at " + target);
+                    return;
+                }
+            } else {
+                if (myScrollStableAttempts > 0) {
+                    LOG.info("Base Diff: scroll drifted to " + bar.getValue() + " (target=" + target
+                            + "), re-applying");
+                }
+                myScrollStableAttempts = 0;
             }
             // Keep retrying: new blocks grow their preferred height after the first layout pass,
             // and an early setValue is clamped to the old maximum.
