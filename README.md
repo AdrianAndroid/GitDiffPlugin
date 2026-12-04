@@ -59,7 +59,7 @@ Base Diff for Android Studio / DevEco Studio
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.11.2.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.11.3.zip`
 
 ## 安装
 

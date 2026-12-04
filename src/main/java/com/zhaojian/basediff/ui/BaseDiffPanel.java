@@ -229,6 +229,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private String myLoadedPath;
     private CombinedDiffComponentProcessor myCombinedProcessor;
     private String myCombinedSignature;
+    /**
+     * Target scroll offset while a rebuild is still settling. A second refresh can arrive before
+     * the first restore runs; reading the live scrollbar then would see 0 and jump to the top.
+     */
+    private int myCombinedScrollTarget = -1;
+    /** Last file shown in the continuous view; used to recover when a rebuild loses the offset. */
+    private String myCombinedAnchorPath;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -1732,6 +1739,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     private void reloadCombinedFromFirst() {
         disposeCombined();
+        // disposeCombined records the current file for recovery; an explicit reload must forget it.
+        myCombinedAnchorPath = null;
+        myCombinedScrollTarget = -1;
         ensureCombinedView();
     }
 
@@ -1759,6 +1769,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myDiffHolder.add(processor.getComponent(), CARD_COMBINED);
         myDiffCards.show(myDiffHolder, CARD_COMBINED);
         myLoadedPath = null;
+        if (myCombinedAnchorPath != null && containsItem(myCombinedAnchorPath)) {
+            // The viewer was recreated (e.g. it had briefly gone empty). Put the user back at the
+            // file they were reading instead of silently restarting from the first one.
+            String anchor = myCombinedAnchorPath;
+            SwingUtilities.invokeLater(() -> SwingUtilities.invokeLater(
+                    () -> scrollToFileInCombined(anchor)));
+        }
     }
 
     private @NotNull List<CombinedBlockProducer> createCombinedBlocks() {
@@ -1805,26 +1822,45 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (blocks.isEmpty()) {
             return;
         }
+        String anchor = currentCombinedPath();
+        if (anchor != null) {
+            myCombinedAnchorPath = anchor;
+        }
         JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
-        int scroll = scrollPane == null || scrollPane.getVerticalScrollBar() == null
-                ? -1 : scrollPane.getVerticalScrollBar().getValue();
+        int scroll = -1;
+        if (scrollPane != null && scrollPane.getVerticalScrollBar() != null) {
+            int live = scrollPane.getVerticalScrollBar().getValue();
+            // Reuse the pending target: setBlocks already reset the live bar to 0, and the first
+            // restore is scheduled asynchronously.
+            scroll = myCombinedScrollTarget >= 0 ? myCombinedScrollTarget : live;
+            myCombinedScrollTarget = scroll;
+        }
         try {
             myCombinedProcessor.setBlocks(blocks);
         } catch (Exception e) {
             LOG.warn("Base Diff: failed to refresh combined view", e);
             return;
         }
-        if (scroll >= 0 && scrollPane != null) {
+        if (scroll > 0 && scrollPane != null) {
             restoreCombinedScroll(scrollPane, scroll, 0);
+        } else if (scroll == 0) {
+            myCombinedScrollTarget = -1;
         }
     }
 
     /**
      * setBlocks performs asynchronous block layout, so a single restore is immediately clamped to 0.
-     * Re-apply the target value after the EDT settles; retries stop once the value sticks.
+     * Re-apply the target value after the EDT settles; retries stop once the value sticks or the
+     * file anchor fallback takes over.
      */
     private void restoreCombinedScroll(@NotNull JScrollPane scrollPane, int target, int attempt) {
-        if (myDisposed || attempt > 5) {
+        if (myDisposed || attempt > 30) {
+            if (target > 0 && myCombinedAnchorPath != null) {
+                // The rebuild never reached the old offset; keep the reading file instead of
+                // snapping back to the first one.
+                myCombinedScrollTarget = -1;
+                scrollToFileInCombined(myCombinedAnchorPath);
+            }
             return;
         }
         myCombinedScrollAlarm.cancelAllRequests();
@@ -1836,13 +1872,18 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (bar == null) {
                 return;
             }
-            if (bar.getValue() != target) {
-                bar.setValue(target);
+            int effective = Math.min(target, bar.getMaximum());
+            if (bar.getValue() != effective) {
+                bar.setValue(effective);
             }
-            // Keep retrying for a short while: the new blocks grow their preferred height after
-            // the first layout pass, and an early setValue is clamped to the old maximum.
+            if (bar.getValue() == effective && bar.getMaximum() >= target) {
+                myCombinedScrollTarget = -1;
+                return;
+            }
+            // Keep retrying: new blocks grow their preferred height after the first layout pass,
+            // and an early setValue is clamped to the old maximum.
             restoreCombinedScroll(scrollPane, target, attempt + 1);
-        }, attempt == 0 ? 40 : 160);
+        }, attempt == 0 ? 40 : 120);
     }
 
     private static @Nullable JScrollPane findScrollPane(@Nullable Component component) {
@@ -1864,6 +1905,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (myCombinedProcessor == null) {
             return;
         }
+        String anchor = currentCombinedPath();
+        if (anchor != null) {
+            myCombinedAnchorPath = anchor;
+        }
+        myCombinedScrollTarget = -1;
+        myCombinedScrollAlarm.cancelAllRequests();
         try {
             myDiffHolder.remove(myCombinedProcessor.getComponent());
             Disposer.dispose(myCombinedProcessor.getDisposable());

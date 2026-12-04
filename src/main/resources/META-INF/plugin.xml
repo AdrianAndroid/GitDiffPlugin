@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.11.2</version>
+    <version>1.11.3</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.11.3：修复偶发回到第一个文件：重建期间连续两次刷新不再读取已被清零的滚动条；滚动恢复重试延长到约 3.6 秒；视图短暂重建后按上一文件恢复，而不是从第一个开始。</li>
             <li>1.11.2：文件树过滤框右侧新增「定位」按钮，一键展开并选中连续滚动当前显示的文件；Alt+↑/↓ 改为基于当前显示文件导航。</li>
             <li>1.11.1：修复连续滚动首次打开时被首节点触发的单文件加载覆盖、只显示一个文件；过滤无匹配时不再销毁连续视图。</li>
             <li>1.11.0：产品简化为唯一常驻连续滚动视图：移除单文件切换；文件树/右键打开只在连续滚动中定位；右上角「重新加载」才回到第一个文件；文件变化保留滚动进度。</li>
