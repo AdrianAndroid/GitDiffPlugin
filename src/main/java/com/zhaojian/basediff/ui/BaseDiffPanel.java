@@ -2200,10 +2200,31 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (!(field.get(viewer) instanceof CombinedDiffBlocksPanel blocksPanel)) {
                 return null;
             }
+            List<BlockBounds> allBounds = blocksPanel.getBlockBounds();
+            if (allBounds.isEmpty()) {
+                return null;
+            }
             int top = blocksPanel.getVisibleRect().y;
+            JScrollPane pane = findScrollPane(viewer.getComponent());
+            javax.swing.JScrollBar bar = pane == null ? null : pane.getVerticalScrollBar();
+            int value = bar == null ? 0 : bar.getValue();
+            // getVisibleRect() can stay 0 right after setBlocks, before the new panel is laid out.
+            // A zero top with a scrolled scrollbar otherwise resolves to the first file and made the
+            // fallback location jump to the top.
+            boolean unreliable = bar != null && value > 0
+                    && (top <= 0 || top < allBounds.get(0).getMaxY());
+            if (unreliable) {
+                int maxScroll = bar.getMaximum() - bar.getVisibleAmount();
+                int contentBottom = allBounds.get(allBounds.size() - 1).getMaxY();
+                if (maxScroll > 0 && contentBottom > 0) {
+                    top = (int) ((long) value * contentBottom / maxScroll);
+                    LOG.info("Base Diff: visible rect stale, using proportional top=" + top
+                            + " (value=" + value + ", max=" + maxScroll + ")");
+                }
+            }
             BlockBounds best = null;
             BlockBounds last = null;
-            for (BlockBounds bounds : blocksPanel.getBlockBounds()) {
+            for (BlockBounds bounds : allBounds) {
                 last = bounds;
                 if (bounds.getMinY() <= top && top < bounds.getMaxY()) {
                     best = bounds;
