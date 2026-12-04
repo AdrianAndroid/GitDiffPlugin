@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.8.4</version>
+    <version>1.8.5</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.8.5：Git Log 提交详情的文件列表改用正确的菜单组 `Vcs.Log.ChangesBrowser.Popup`，确保入口出现。</li>
             <li>1.8.4：修复 Git Log / 变更列表中「Base Diff」因数据键不同而隐藏；始终展示并补充 Change/FilePath 回退解析。</li>
             <li>1.8.3：Git Log 历史提交详情中的文件右键也提供「Base Diff」。</li>
             <li>1.8.2：提交/变更列表中的文件右键也提供「Base Diff」，支持已删除文件（按 FilePath 解析）。</li>
@@ -54,6 +55,7 @@
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="ChangesViewPopupMenu" anchor="last"/>
             <add-to-group group-id="Vcs.FileHistory.ContextMenu" anchor="last"/>
+            <add-to-group group-id="Vcs.Log.ChangesBrowser.Popup" anchor="last"/>
         </action>
     </actions>
 </idea-plugin>
