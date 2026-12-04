@@ -14,8 +14,10 @@ import com.intellij.diff.requests.SimpleDiffRequest;
 import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.util.DiffUserDataKeys;
 import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
+import com.intellij.diff.tools.combined.CombinedBlockId;
 import com.intellij.diff.tools.combined.CombinedBlockProducer;
 import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
+import com.intellij.diff.tools.combined.CombinedDiffViewer;
 import com.intellij.diff.tools.combined.CombinedPathBlockId;
 import com.intellij.diff.util.DiffUserDataKeysEx;
 
@@ -376,7 +378,15 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         JPanel body = new JPanel(new BorderLayout());
         body.setOpaque(false);
-        body.add(myFilterField, BorderLayout.NORTH);
+        JPanel filterRow = new JPanel(new BorderLayout(4, 0));
+        filterRow.setOpaque(false);
+        filterRow.add(myFilterField, BorderLayout.CENTER);
+        JButton locate = new JButton("定位");
+        locate.setToolTipText("在文件树中定位当前 diff 显示的文件");
+        locate.setMargin(JBUI.insets(2, 6));
+        locate.addActionListener(e -> locateCurrentFileInTree());
+        filterRow.add(locate, BorderLayout.EAST);
+        body.add(filterRow, BorderLayout.NORTH);
         body.add(new JBScrollPane(myTree), BorderLayout.CENTER);
         myDrawerEmptyLabel.setHorizontalAlignment(SwingConstants.CENTER);
         myDrawerEmptyLabel.setForeground(JBColor.GRAY);
@@ -1307,10 +1317,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void navigateFileBy(int delta) {
-        if (myDisposed || myCombinedProcessor != null || myFilteredItems.isEmpty()) {
+        if (myDisposed || myFilteredItems.isEmpty()) {
             return;
         }
-        String selected = getSelectedPath();
+        String selected = currentCombinedPath();
+        if (selected == null) {
+            selected = getSelectedPath();
+        }
         int index = -1;
         for (int i = 0; i < myFilteredItems.size(); i++) {
             if (myFilteredItems.get(i).relPath.equals(selected)) {
@@ -1661,6 +1674,59 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         } catch (ReflectiveOperationException e) {
             LOG.warn("Base Diff: combined viewer field unavailable", e);
             return null;
+        }
+    }
+
+    /**
+     * The file currently shown at the top of the continuous view. Falls back to the tree selection
+     * when the platform does not report a current block.
+     */
+    private @Nullable String currentCombinedPath() {
+        if (myCombinedProcessor == null) {
+            return null;
+        }
+        Object viewer = combinedViewer(myCombinedProcessor);
+        if (!(viewer instanceof CombinedDiffViewer combinedViewer)) {
+            return null;
+        }
+        CombinedBlockId blockId = combinedViewer.getCurrentBlockId();
+        if (blockId instanceof CombinedPathBlockId pathId) {
+            Object tag = pathId.getTag();
+            return tag == null ? null : String.valueOf(tag);
+        }
+        return null;
+    }
+
+    /**
+     * "定位": expand and select the file that is currently shown in the continuous diff so the user
+     * can see where it sits in the whole change tree.
+     */
+    private void locateCurrentFileInTree() {
+        if (myDisposed) {
+            return;
+        }
+        String path = currentCombinedPath();
+        if (path == null) {
+            path = getSelectedPath();
+        }
+        if (path == null) {
+            return;
+        }
+        String query = myFilterField.getText().trim();
+        if (!query.isEmpty()
+                && !path.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) {
+            // The target is filtered out; clear the filter so the tree can show it.
+            myFilterField.setText("");
+        }
+        mySuppressSelectionLoad = true;
+        try {
+            selectLeafByPath(path);
+        } finally {
+            mySuppressSelectionLoad = false;
+        }
+        TreePath selection = myTree.getSelectionPath();
+        if (selection != null) {
+            myTree.scrollPathToVisible(selection);
         }
     }
 

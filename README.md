@@ -31,7 +31,7 @@ Base Diff for Android Studio / DevEco Studio
 ## 功能
 
 - **工具窗 Base Diff**：基准/目标两个可搜索下拉框（固定宽度，本地/远程分支完整名称）；多仓库时在「⋯」菜单切换
-- **文件树悬浮抽屉**：默认收起，diff 占满宽度；顶栏「文件」或 `Alt+B` 展开，选中文件后自动收起，可「钉住」保持展开；宽度可拖拽并记忆；按目录分组、显示 M/A/D 与 `+/-` 行数、支持路径过滤，超过 400 个文件自动扁平化
+- **文件树悬浮抽屉**：默认收起，diff 占满宽度；顶栏「文件」或 `Alt+B` 展开，选中文件后自动收起，可「钉住」保持展开；宽度可拖拽并记忆；按目录分组、显示 M/A/D 与 `+/-` 行数、支持路径过滤；过滤框右侧「定位」按钮可展开并选中连续滚动当前显示的文件；超过 400 个文件自动扁平化
 - **编辑器 / 变更列表 / Git Log 右键**：在编辑器代码、Commit/Changes 面板或 Git Log 历史提交的文件上右键「Base Diff」，直接用已保存的基准/目标分支打开工具窗并选中该文件（含已删除文件）
 - **鼠标侧键**：工具窗内使用鼠标「后退/前进」键，在已查看过的文件 diff 之间前后切换（不影响编辑器光标历史）
 - **撤销/重做**：右侧 diff 编辑支持 Ctrl/Cmd+Z 与 Ctrl/Cmd+Shift+Z，撤销内容同样自动写回工作区文件
@@ -59,7 +59,7 @@ Base Diff for Android Studio / DevEco Studio
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.11.1.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.11.2.zip`
 
 ## 安装
 
