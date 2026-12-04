@@ -624,6 +624,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
         }
         if (language == null) {
+            LOG.info("Base Diff: no language resolved for " + fileName + ", fileType=" + fileType.getName());
             return null;
         }
         try {
@@ -635,6 +636,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             LOG.info("Base Diff: syntax highlighter lookup failed for " + language.getID(), e);
             return null;
         }
+        LOG.info("Base Diff: highlight " + fileName + " as " + language.getID() + " (fileType=" + fileType.getName() + ")");
         return language;
     }
 
