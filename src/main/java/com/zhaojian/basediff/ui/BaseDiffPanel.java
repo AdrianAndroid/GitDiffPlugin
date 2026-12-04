@@ -64,6 +64,8 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextField;
 import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.openapi.wm.ToolWindowManager;
+import com.intellij.openapi.wm.ex.ToolWindowManagerListener;
 import com.intellij.util.Alarm;
 import com.intellij.util.ui.JBUI;
 import com.intellij.openapi.vcs.changes.actions.diff.CombinedDiffManagerImpl;
@@ -161,6 +163,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private int myDrawerDragStartWidth;
     private boolean myDrawerDragging;
     private boolean myPendingExternalDrawerOpen;
+    private Window myRootWindow;
+    private final java.awt.event.WindowStateListener myWindowStateListener = event -> {
+        if ((event.getNewState() & java.awt.Frame.ICONIFIED) != 0) {
+            collapseDrawerForHide();
+        }
+    };
     private final JButton myAllFilesButton;
     private final JPanel myBanner;
     private final JBLabel myBannerLabel;
@@ -280,16 +288,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         addComponentListener(new java.awt.event.ComponentAdapter() {
             @Override
             public void componentShown(java.awt.event.ComponentEvent event) {
-                if (!myDrawerPinned && myDrawerExpanded) {
-                    setFileDrawerExpanded(false, true, false);
-                }
+                collapseDrawerForHide();
+                installRootWindowListener();
             }
 
             @Override
             public void componentHidden(java.awt.event.ComponentEvent event) {
-                if (!myDrawerPinned && myDrawerExpanded) {
-                    setFileDrawerExpanded(false, true, false);
-                }
+                collapseDrawerForHide();
             }
         });
         add(createTopBar(), BorderLayout.NORTH);
@@ -588,6 +593,24 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }, 2500);
     }
 
+    private void collapseDrawerForHide() {
+        if (!myDrawerPinned && myDrawerExpanded) {
+            setFileDrawerExpanded(false, true, false);
+        }
+    }
+
+    private void installRootWindowListener() {
+        Window window = SwingUtilities.getWindowAncestor(this);
+        if (window == null || window == myRootWindow) {
+            return;
+        }
+        if (myRootWindow != null) {
+            myRootWindow.removeWindowStateListener(myWindowStateListener);
+        }
+        myRootWindow = window;
+        window.addWindowStateListener(myWindowStateListener);
+    }
+
     // ---------------------------------------------------------------- listeners
 
     private void installListeners() {
@@ -672,6 +695,19 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         installFileNavigationShortcuts(myTree);
         installFileNavigationShortcuts(myFilterField);
 
+        myProject.getMessageBus().connect(this).subscribe(ToolWindowManagerListener.TOPIC,
+                new ToolWindowManagerListener() {
+                    @Override
+                    public void stateChanged(@NotNull ToolWindowManager manager,
+                                             @Nullable com.intellij.openapi.wm.ToolWindow toolWindow,
+                                             @NotNull ToolWindowManagerListener.ToolWindowManagerEventType type) {
+                        if (toolWindow != null && "BaseDiff".equals(toolWindow.getId())
+                                && (type == ToolWindowManagerListener.ToolWindowManagerEventType.HideToolWindow
+                                || type == ToolWindowManagerListener.ToolWindowManagerEventType.ShowToolWindow)) {
+                            collapseDrawerForHide();
+                        }
+                    }
+                });
         myProject.getMessageBus().connect(this).subscribe(BaseDiffService.TOPIC, snapshot -> {
             if (!myDisposed) {
                 onSnapshot(snapshot);
@@ -1964,6 +2000,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myUndoKeyDispatcher);
         disposeCombined();
         KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(myEscKeyDispatcher);
+        if (myRootWindow != null) {
+            myRootWindow.removeWindowStateListener(myWindowStateListener);
+            myRootWindow = null;
+        }
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
         myLiveAlarm.cancelAllRequests();
