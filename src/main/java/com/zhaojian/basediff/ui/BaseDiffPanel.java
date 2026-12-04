@@ -800,6 +800,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
             updateDrawerUi();
             updateBanner(snapshot);
+            if (myCombinedProcessor != null) {
+                refreshCombinedView();
+            }
         } else {
             myAllItems = List.of();
             myFilteredItems = List.of();
@@ -985,7 +988,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return false;
         }
         String relative = path.length() == root.length() ? "" : path.substring(root.length() + 1);
-        return myChangedPaths.contains(relative);
+        // Do not require the file to be in the *previous* change list: an externally edited file
+        // may just have become changed, and must still trigger a refresh.
+        return !relative.startsWith(".git/");
     }
 
     private void scheduleLiveDiffUpdate() {
@@ -997,7 +1002,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (myDisposed) {
                 return;
             }
-            syncOpenDiffWithWorkingTree();
+            if (myCombinedProcessor != null) {
+                refreshCombinedView();
+            } else {
+                syncOpenDiffWithWorkingTree();
+            }
             myService.requestRefresh(false);
         }, 350);
     }
@@ -1612,20 +1621,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY || mySnapshot.changes.isEmpty()) {
             return;
         }
-        boolean includeWorkingTree = mySnapshot.includeWorkingTree;
-        List<CombinedBlockProducer> blocks = new ArrayList<>();
-        for (Change change : mySnapshot.changes) {
-            String relPath = BaseDiffService.getChangePath(change, mySnapshot.repoPath);
-            ContentRevision revision = change.getAfterRevision() != null
-                    ? change.getAfterRevision()
-                    : change.getBeforeRevision();
-            if (revision == null) {
-                continue;
-            }
-            DiffRequestProducer producer = createProducer(change, relPath, includeWorkingTree);
-            blocks.add(new CombinedBlockProducer(
-                    new CombinedPathBlockId(revision.getFile(), change.getFileStatus(), relPath), producer));
-        }
+        List<CombinedBlockProducer> blocks = createCombinedBlocks();
         if (blocks.isEmpty()) {
             return;
         }
@@ -1642,6 +1638,45 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myLoadedPath = null;
         myAllFilesButton.setText("单文件");
         myAllFilesButton.setToolTipText("切回单文件 diff（当前为全部文件连续滚动）");
+    }
+
+    private @NotNull List<CombinedBlockProducer> createCombinedBlocks() {
+        List<CombinedBlockProducer> blocks = new ArrayList<>();
+        if (mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY) {
+            return blocks;
+        }
+        boolean includeWorkingTree = mySnapshot.includeWorkingTree;
+        for (Change change : mySnapshot.changes) {
+            String relPath = BaseDiffService.getChangePath(change, mySnapshot.repoPath);
+            ContentRevision revision = change.getAfterRevision() != null
+                    ? change.getAfterRevision()
+                    : change.getBeforeRevision();
+            if (revision == null) {
+                continue;
+            }
+            DiffRequestProducer producer = createProducer(change, relPath, includeWorkingTree);
+            blocks.add(new CombinedBlockProducer(
+                    new CombinedPathBlockId(revision.getFile(), change.getFileStatus(), relPath), producer));
+        }
+        return blocks;
+    }
+
+    /**
+     * The combined viewer keeps lazy DiffRequest snapshots, so it must be handed fresh producers when
+     * a file or the working tree changes. The platform recreates the affected blocks in place.
+     */
+    private void refreshCombinedView() {
+        if (myDisposed || myCombinedProcessor == null) {
+            return;
+        }
+        List<CombinedBlockProducer> blocks = createCombinedBlocks();
+        if (!blocks.isEmpty()) {
+            try {
+                myCombinedProcessor.setBlocks(blocks);
+            } catch (Exception e) {
+                LOG.warn("Base Diff: failed to refresh combined view", e);
+            }
+        }
     }
 
     private void disposeCombined() {
