@@ -27,7 +27,9 @@ import com.intellij.diff.util.DiffUserDataKeysEx;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.diagnostic.Logger;
+import com.intellij.ide.plugins.PluginManagerCore;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
@@ -267,6 +269,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     public BaseDiffPanel(@NotNull Project project) {
         super(new BorderLayout());
+        var descriptor = PluginManagerCore.getPlugin(PluginId.getId("com.zhaojian.basediff"));
+        LOG.info("Base Diff: panel created, pluginVersion="
+                + (descriptor == null ? "unknown" : descriptor.getVersion()) + ", project=" + project.getName());
         myProject = project;
         myService = project.getService(BaseDiffService.class);
         myEditableAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
@@ -810,6 +815,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     // ---------------------------------------------------------------- snapshot handling
 
     private void onSnapshot(@NotNull BaseDiffService.Snapshot snapshot) {
+        LOG.info("Base Diff: snapshot status=" + snapshot.status + ", manual=" + snapshot.manual
+                + ", repo=" + snapshot.repoPath + ", branch=" + snapshot.branch
+                + ", base=" + snapshot.baseBranch + ", target=" + snapshot.targetBranch
+                + ", changes=" + (snapshot.changes == null ? 0 : snapshot.changes.size()));
         mySnapshot = snapshot;
         if (snapshot.manual) {
             myRequestCache.clear();
@@ -1694,6 +1703,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
         }
         if (blockId == null) {
+            LOG.info("Base Diff: navigate failed, block not found: " + relativePath);
             return;
         }
         try {
@@ -1707,6 +1717,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myRestoringCombinedScroll = false;
             myCombinedScrollTarget = -1;
             schedulePersistPosition();
+            LOG.info("Base Diff: navigated to " + relativePath);
         } catch (ReflectiveOperationException e) {
             LOG.warn("Base Diff: failed to scroll combined view to " + relativePath, e);
         }
@@ -1847,6 +1858,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             gutter.registerTextAnnotation(provider);
         }
         myBlameProviders.put(editor, new BlameAttachment(key, source.working, providers));
+        LOG.info("Base Diff: blame attached, columns=" + providers.size() + ", key=" + key);
     }
 
     private static @NotNull String blameKey(@NotNull String side, @NotNull BlameSource source) {
@@ -1859,6 +1871,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         String path = source.path == null ? "" : source.path.getPath();
+        LOG.info("Base Diff: blame loading, key=" + key);
         new Task.Backgroundable(myProject, "Git Blame: " + path, false) {
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
@@ -1867,6 +1880,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                     annotation = annotateBlame(source);
                 } catch (VcsException | RuntimeException e) {
                     LOG.warn("Base Diff: git blame failed for " + path, e);
+                }
+                if (annotation != null) {
+                    LOG.info("Base Diff: blame loaded, key=" + key
+                            + ", lines=" + annotation.getLineCount()
+                            + ", aspects=" + annotation.getAspects().length);
                 }
                 FileAnnotation result = annotation;
                 ApplicationManager.getApplication().invokeLater(() -> {
@@ -1947,6 +1965,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     /** Recompute the target-side blame after file content changed. */
     private void invalidateWorkingBlame() {
+        LOG.info("Base Diff: invalidating working-tree blame (providers=" + myBlameProviders.size() + ")");
         for (Map.Entry<Editor, BlameAttachment> entry : new ArrayList<>(myBlameProviders.entrySet())) {
             BlameAttachment attachment = entry.getValue();
             if (!attachment.working) {
@@ -1977,10 +1996,15 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             } catch (RuntimeException ignored) {
             }
         }
+        int closed = myBlameProviders.size();
         myBlameProviders.clear();
+        if (closed > 0) {
+            LOG.info("Base Diff: closed " + closed + " blame column set(s)");
+        }
     }
 
     private void setBlameEnabled(boolean enabled) {
+        LOG.info("Base Diff: blame display " + (enabled ? "enabled" : "disabled"));
         myBlameEnabled = enabled;
         if (enabled) {
             myBlameFailed.clear();
@@ -2169,6 +2193,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void reloadCombinedFromFirst() {
+        LOG.info("Base Diff: reload requested, restarting from first file");
         disposeCombined();
         // disposeCombined records the current file for recovery; an explicit reload must forget it.
         myCombinedAnchorPath = null;
@@ -2222,6 +2247,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (blocks.isEmpty()) {
             return;
         }
+        LOG.info("Base Diff: creating continuous view, blocks=" + blocks.size()
+                + ", scrollTarget=" + myCombinedScrollTarget + ", anchor=" + myCombinedAnchorPath);
         CombinedDiffManagerImpl manager = new CombinedDiffManagerImpl(myProject);
         CombinedDiffComponentProcessor processor = createCombinedProcessor(manager);
         if (processor == null) {
@@ -2316,6 +2343,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         List<CombinedBlockProducer> blocks = createCombinedBlocks();
         if (blocks.isEmpty()) {
+            LOG.info("Base Diff: refresh skipped, no blocks");
             return;
         }
         String anchor = currentCombinedPath();
@@ -2332,6 +2360,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             scroll = myCombinedScrollTarget >= 0 ? myCombinedScrollTarget : live;
             myCombinedScrollTarget = scroll;
         }
+        LOG.info("Base Diff: refreshing continuous view, blocks=" + blocks.size()
+                + ", scrollTarget=" + scroll + ", anchor=" + anchor);
         try {
             myCombinedProcessor.setBlocks(blocks);
         } catch (Exception e) {
@@ -2363,6 +2393,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 myRestoringCombinedScroll = false;
                 scrollToFileInCombined(myCombinedAnchorPath);
             } else {
+                LOG.info("Base Diff: scroll restore gave up, target=" + target + ", anchor=null");
                 myRestoringCombinedScroll = false;
             }
             return;
@@ -2383,6 +2414,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (bar.getValue() == effective && bar.getMaximum() >= target) {
                 myCombinedScrollTarget = target;
                 myRestoringCombinedScroll = false;
+                LOG.info("Base Diff: scroll restored to " + target + " after " + attempt + " attempt(s)");
                 return;
             }
             // Keep retrying: new blocks grow their preferred height after the first layout pass,
@@ -2415,6 +2447,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myCombinedAnchorPath = anchor;
             schedulePersistPosition();
         }
+        LOG.info("Base Diff: disposing continuous view, anchor=" + anchor
+                + ", scrollTarget=" + myCombinedScrollTarget);
         myRestoringCombinedScroll = false;
         myCombinedScrollAlarm.cancelAllRequests();
         try {
