@@ -91,7 +91,10 @@ import javax.swing.tree.TreeSelectionModel;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.FlowLayout;
+import java.awt.Component;
 import java.awt.Toolkit;
+import java.awt.event.AWTEventListener;
+import java.awt.AWTEvent;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -146,6 +149,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Alarm myEditableAlarm;
     private final Alarm myFilterAlarm;
     private final Alarm myLiveAlarm;
+    /** Mouse back/forward within the tool window replay the visited-file history. */
+    private final List<String> myNavHistory = new ArrayList<>();
+    private int myNavIndex = -1;
+    private boolean myReplayingNav;
+    private final Set<Integer> myLoggedNavButtons = new HashSet<>();
+    private final AWTEventListener myMouseNavListener = this::onGlobalMouse;
     /** Set while we push an external file change into an editable diff document, to avoid writing it back. */
     private volatile boolean mySuppressEditableSave;
     private final Map<VirtualFile, Document> myPendingEdits = new ConcurrentHashMap<>();
@@ -218,6 +227,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         add(body, BorderLayout.CENTER);
 
         installListeners();
+        Toolkit.getDefaultToolkit().addAWTEventListener(myMouseNavListener, AWTEvent.MOUSE_EVENT_MASK);
         myService.requestRefresh(true);
     }
 
@@ -731,6 +741,90 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         document.replaceString(prefix, currentEnd, updated.substring(prefix, updatedEnd));
     }
 
+    private void onGlobalMouse(@NotNull AWTEvent event) {
+        if (myDisposed || !(event instanceof MouseEvent mouse) || mouse.getID() != MouseEvent.MOUSE_PRESSED) {
+            return;
+        }
+        Component component = mouse.getComponent();
+        boolean inside = false;
+        while (component != null) {
+            if (component == this) {
+                inside = true;
+                break;
+            }
+            component = component.getParent();
+        }
+        if (!inside) {
+            return;
+        }
+        int button = mouse.getButton();
+        if (button == MouseEvent.NOBUTTON || button <= 3) {
+            return;
+        }
+        if (myLoggedNavButtons.add(button)) {
+            LOG.info("Base Diff: received navigation mouse button " + button);
+        }
+        if (button == 4 || button == 8) {
+            mouse.consume();
+            navigateHistory(-1);
+        } else if (button == 5 || button == 9) {
+            mouse.consume();
+            navigateHistory(1);
+        }
+    }
+
+    private void recordNavigation(@NotNull String path) {
+        if (myReplayingNav) {
+            return;
+        }
+        if (myNavIndex >= 0 && myNavIndex < myNavHistory.size()
+                && myNavHistory.get(myNavIndex).equals(path)) {
+            return;
+        }
+        while (myNavHistory.size() > myNavIndex + 1) {
+            myNavHistory.remove(myNavHistory.size() - 1);
+        }
+        myNavHistory.add(path);
+        myNavIndex = myNavHistory.size() - 1;
+    }
+
+    private void navigateHistory(int delta) {
+        if (myNavHistory.isEmpty()) {
+            return;
+        }
+        int next = myNavIndex + delta;
+        while (next >= 0 && next < myNavHistory.size() && !containsItem(myNavHistory.get(next))) {
+            next += delta;
+        }
+        if (next < 0 || next >= myNavHistory.size()) {
+            return;
+        }
+        String path = myNavHistory.get(next);
+        myNavIndex = next;
+        myReplayingNav = true;
+        try {
+            if (myCombinedProcessor != null) {
+                disposeCombined();
+            }
+            myFilterAlarm.cancelAllRequests();
+            if (!myFilterField.getText().isBlank()) {
+                myFilterField.setText("");
+            }
+            applyFilter(path, true);
+        } finally {
+            myReplayingNav = false;
+        }
+    }
+
+    private boolean containsItem(@NotNull String path) {
+        for (ChangeItem item : myAllItems) {
+            if (item.relPath.equals(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void maybeLoadDiff(@NotNull ChangeItem item, boolean force) {
         if (myCombinedProcessor != null) {
             // The continuous all-files view stays until the user explicitly switches back.
@@ -749,6 +843,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myDiffCards.show(myDiffHolder, CARD_DIFF);
             myDiffPanel.setRequest(cached);
             myLoadedPath = item.relPath;
+            recordNavigation(item.relPath);
             return;
         }
         myLoadedPath = null;
@@ -789,6 +884,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                         myDiffCards.show(myDiffHolder, CARD_DIFF);
                         myDiffPanel.setRequest(finalRequest);
                         myLoadedPath = relPath;
+                        recordNavigation(relPath);
                     } else {
                         clearDiff(finalError == null ? "没有可用的 diff" : finalError);
                     }
@@ -1306,6 +1402,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     @Override
     public void dispose() {
         myDisposed = true;
+        Toolkit.getDefaultToolkit().removeAWTEventListener(myMouseNavListener);
         disposeCombined();
         myEditableAlarm.cancelAllRequests();
         myFilterAlarm.cancelAllRequests();
