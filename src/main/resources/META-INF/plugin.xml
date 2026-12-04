@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.4.0</version>
+    <version>1.5.0</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff shows the aggregated diff from any base commit to HEAD and keeps it up to date in Android Studio and DevEco Studio.
@@ -15,7 +15,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件，与内置 Compare Versions 一致。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
-            <li>1.4.0：ArkTS/.ets 高亮回退；工具窗内全部文件连续滚动；顶栏单行 + 更多菜单；工作区代码修改 350ms 防抖实时同步到已打开的 diff。</li>
+            <li>1.5.0：实时同步改用最小范围替换，保留当前文件与阅读位置；ArkTS 高亮回退；全部文件连续滚动；顶栏单行 + 更多菜单。</li>
         </ul>
     ]]></change-notes>
 

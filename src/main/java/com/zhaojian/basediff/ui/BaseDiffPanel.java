@@ -666,13 +666,47 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         mySuppressEditableSave = true;
         try {
-            WriteCommandAction.runWriteCommandAction(myProject, () -> target.setText(latest));
+            WriteCommandAction.runWriteCommandAction(myProject, () -> replaceMinimalRange(target, latest));
             LOG.info("Base Diff: live-synced " + myLoadedPath);
         } catch (Exception e) {
             LOG.warn("Base Diff: live sync failed for " + myLoadedPath, e);
         } finally {
             mySuppressEditableSave = false;
         }
+    }
+
+    /**
+     * Replace only the changed middle range instead of calling Document.setText. The diff viewer can
+     * rediff in place and the viewport/caret stay anchored to the surrounding unchanged lines, so the
+     * user does not get thrown back to the top of the file on every keystroke.
+     */
+    private static void replaceMinimalRange(@NotNull Document document, @NotNull String updated) {
+        String current = document.getText();
+        if (current.equals(updated)) {
+            return;
+        }
+        int max = Math.min(current.length(), updated.length());
+        int prefix = 0;
+        while (prefix < max && current.charAt(prefix) == updated.charAt(prefix)) {
+            prefix++;
+        }
+        int suffix = 0;
+        while (suffix < max - prefix
+                && current.charAt(current.length() - 1 - suffix) == updated.charAt(updated.length() - 1 - suffix)) {
+            suffix++;
+        }
+        // Snap the changed range to line boundaries so the platform rediff keeps stable line anchors.
+        while (prefix > 0 && current.charAt(prefix - 1) != '\n') {
+            prefix--;
+        }
+        int currentEnd = current.length() - suffix;
+        int updatedEnd = updated.length() - suffix;
+        while (suffix > 0 && currentEnd < current.length() && current.charAt(currentEnd) != '\n') {
+            suffix--;
+            currentEnd++;
+            updatedEnd++;
+        }
+        document.replaceString(prefix, currentEnd, updated.substring(prefix, updatedEnd));
     }
 
     private void maybeLoadDiff(@NotNull ChangeItem item, boolean force) {

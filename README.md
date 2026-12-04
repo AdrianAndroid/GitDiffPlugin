@@ -53,7 +53,7 @@ diff 渲染、标准 Diff 窗口、文件状态图标全部复用 IntelliJ 平�
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.4.0.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.5.0.zip`
 
 ## 安装
 
