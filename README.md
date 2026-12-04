@@ -45,6 +45,7 @@ diff 渲染、标准 Diff 窗口、文件状态图标全部复用 IntelliJ 平�
 
 - macOS
 - Android Studio 2026.2.2（IntelliJ Platform 262，build `AI-262.10968.63`）安装于 `/Applications/Android Studio.app`
+- 或 DevEco Studio 26.0.0.851（IntelliJ Platform 261，build `DS-261.23567.138.36.2600851`）安装于 `/Applications/DevEco-Studio.app`；1.2.0 起同一产物同时支持 261/262
 - Gradle 9.x（随仓库的 wrapper 自带）
 - JDK 25（使用 Android Studio 自带 JBR，`gradle.properties` 已配置）
 
@@ -52,11 +53,13 @@ diff 渲染、标准 Diff 窗口、文件状态图标全部复用 IntelliJ 平�
 ./gradlew buildPlugin
 ```
 
-产物：`build/distributions/ASGitDiffPlugin-1.1.0.zip`
+产物：`build/distributions/ASGitDiffPlugin-1.2.0.zip`
 
 ## 安装
 
 Android Studio → Settings → Plugins → ⚙ → Install Plugin from Disk… → 选择上述 zip。
+
+DevEco Studio 同样在 Settings → Plugins → Install Plugin from Disk… 选择该 zip；或解压到 `~/Library/Application Support/Huawei/DevEcoStudio26.0/plugins/` 后重启。
 
 ## 使用
 
@@ -77,8 +80,9 @@ Android Studio → Settings → Plugins → ⚙ → Install Plugin from Disk… 
 ## 验证
 
 - Plugin Verifier 1.411 指向本机 Android Studio 2026.2.2：**Compatible**（可动态启用/禁用）
+- Plugin Verifier 1.411 指向本机 DevEco Studio 26.0.0.851（Platform 261）：**Compatible**
 - 已在真实 AS 中走查：基点选择、文件树与行统计、内嵌 side-by-side diff（含语法高亮）、切换基点、持久化重启恢复、基点=HEAD 边界、工作区模式（未跟踪文件、右侧编辑、`>>` 自动写回）
-- 1.1.0 的「全部同屏」与紧凑布局已通过无头构建、结构校验与 Plugin Verifier（Compatible），未再抢占 IDE 焦点做视觉走查
+- 1.2.0 通用产物：Java 21 字节码、`since-build=261`、`until-build=262.*`，同屏工厂方法用反射兼容 261/262；已用 DevEco 自带类路径编译通过并在 DevEco 261 上通过 Plugin Verifier，但未抢占 IDE 焦点做 DevEco 视觉走查
 - 验收明细见[需求归档](docs/01-需求归档.md#6-验收标准与实测结果)；踩坑与验证方法见[经验总结](docs/02-经验总结.md)
 
 ## 开发

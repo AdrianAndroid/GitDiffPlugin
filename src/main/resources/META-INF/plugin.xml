@@ -1,10 +1,10 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.1.0</version>
-    <vendor url="https://github.com/zhaojian">zhaojian</vendor>
+    <version>1.2.0</version>
+    <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
-    <description><![CDATA[Base Diff shows the aggregated diff from any base commit to HEAD and keeps it up to date in Android Studio.
+    <description><![CDATA[Base Diff shows the aggregated diff from any base commit to HEAD and keeps it up to date in Android Studio and DevEco Studio.
         <p>以任意一次提交为基准，持续查看 <code>基点..HEAD</code> 的累计 diff。</p>
         <p>解决内置 Git Log 对比的三处痛点：</p>
         <ul>
@@ -15,11 +15,11 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件，与内置 Compare Versions 一致。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
-            <li>1.1.0：首次发布。基点选择（含分支点预设）、按仓库/分支持久化、新提交保位置刷新、文件过滤、内嵌 diff 与标准 Diff 窗口。</li>
+            <li>1.2.0：DevEco Studio 261 与 Android Studio 262 通用；工作区模式（含未提交/未跟踪）；右侧可编辑 + &gt;&gt; 回退；全部文件同屏；紧凑布局与性能优化。</li>
         </ul>
     ]]></change-notes>
 
-    <idea-version since-build="262" until-build="262.*"/>
+    <idea-version since-build="261" until-build="262.*"/>
 
     <depends>com.intellij.modules.platform</depends>
     <depends>Git4Idea</depends>

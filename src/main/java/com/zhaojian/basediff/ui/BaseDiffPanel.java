@@ -729,8 +729,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
 
         CombinedDiffManagerImpl manager = new CombinedDiffManagerImpl(myProject);
-        CombinedDiffComponentProcessor processor =
-                manager.createProcessor("Base Diff", List.of(), List.of());
+        final CombinedDiffComponentProcessor processor = createCombinedProcessor(manager);
+        if (processor == null) {
+            return;
+        }
         processor.setBlocks(blocks);
 
         DialogWrapper dialog = new DialogWrapper(myProject, false) {
@@ -748,6 +750,30 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         Disposer.register(dialog.getDisposable(), processor.getDisposable());
         dialog.setModal(false);
         dialog.show();
+    }
+
+    /**
+     * DevEco Studio 261 exposes createProcessor(String); Android Studio 262 changed it to
+     * createProcessor(String, List, List). Reflection keeps one artifact working on both.
+     */
+    private @Nullable CombinedDiffComponentProcessor createCombinedProcessor(@NotNull CombinedDiffManagerImpl manager) {
+        try {
+            java.lang.reflect.Method method = manager.getClass().getMethod("createProcessor", String.class);
+            return (CombinedDiffComponentProcessor) method.invoke(manager, "Base Diff");
+        } catch (NoSuchMethodException ignored) {
+            // 262 path below
+        } catch (ReflectiveOperationException e) {
+            LOG.warn("Base Diff: 全部同屏 API 不可用", e);
+            return null;
+        }
+        try {
+            java.lang.reflect.Method method = manager.getClass().getMethod(
+                    "createProcessor", String.class, List.class, List.class);
+            return (CombinedDiffComponentProcessor) method.invoke(manager, "Base Diff", List.of(), List.of());
+        } catch (ReflectiveOperationException e) {
+            LOG.warn("Base Diff: 全部同屏 API 不可用", e);
+            return null;
+        }
     }
 
     private @NotNull DiffRequestProducer createProducer(@NotNull Change change,

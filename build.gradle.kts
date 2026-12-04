@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.zhaojian"
-version = "1.1.0"
+version = "1.2.0"
 
 repositories {
     mavenCentral()
@@ -25,7 +25,8 @@ dependencies {
 intellijPlatform {
     pluginConfiguration {
         ideaVersion {
-            sinceBuild = "262"
+            // One artifact for DevEco Studio 261 and Android Studio 262.
+            sinceBuild = "261"
             untilBuild = "262.*"
         }
     }
@@ -39,7 +40,7 @@ java {
 
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
-    options.release = 25
+    options.release = 21
 }
 
 tasks {
