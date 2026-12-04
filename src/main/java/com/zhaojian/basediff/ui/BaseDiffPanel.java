@@ -29,7 +29,6 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.util.UserDataHolder;
 import com.intellij.openapi.util.UserDataHolderBase;
@@ -76,8 +75,8 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JMenuItem;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JPopupMenu;
-import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JTree;
@@ -128,7 +127,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Project myProject;
     private final BaseDiffService myService;
 
-    private final JComboBox<RepoItem> myRepoCombo;
     private final JButton myBaseBranchButton;
     private final JButton myTargetBranchButton;
     private final JCheckBoxMenuItem mySnapshotCheck;
@@ -166,7 +164,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private BaseDiffService.Snapshot mySnapshot;
     private String myLoadedPath;
     private CombinedDiffComponentProcessor myCombinedProcessor;
-    private String myRepoSignature;
     private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -179,9 +176,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myFilterAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
 
-        myRepoCombo = new ComboBox<>();
-        myRepoCombo.setToolTipText("选择 Git 仓库");
-        myRepoCombo.setPreferredSize(new java.awt.Dimension(JBUI.scale(320), myRepoCombo.getPreferredSize().height));
         myBaseBranchButton = createBranchButton("基准分支");
         myTargetBranchButton = createBranchButton("目标分支");
         mySnapshotCheck = new JCheckBoxMenuItem("快照模式");
@@ -224,7 +218,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         add(body, BorderLayout.CENTER);
 
         installListeners();
-        reloadRepoCombo();
         myService.requestRefresh(true);
     }
 
@@ -237,7 +230,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         left.setOpaque(false);
-        left.add(myRepoCombo);
         left.add(myBaseBranchButton);
         left.add(myTargetBranchButton);
 
@@ -285,16 +277,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     // ---------------------------------------------------------------- listeners
 
     private void installListeners() {
-        myRepoCombo.addActionListener(e -> {
-            if (myUpdatingUi) {
-                return;
-            }
-            RepoItem item = (RepoItem) myRepoCombo.getSelectedItem();
-            if (item != null) {
-                myService.selectRepo(item.path);
-                myService.requestRefresh(true);
-            }
-        });
         myBaseBranchButton.addActionListener(e -> chooseBranch(true));
         myTargetBranchButton.addActionListener(e -> chooseBranch(false));
         myUpdateButton.addActionListener(e -> myService.requestRefresh(true));
@@ -306,13 +288,33 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         });
         mySaveButton.addActionListener(e -> saveWorkingTree());
         myAllFilesButton.addActionListener(e -> openAllFilesInOneDiffView());
-        JPopupMenu moreMenu = new JPopupMenu();
-        moreMenu.add(mySnapshotCheck);
-        moreMenu.addSeparator();
-        JMenuItem refreshItem = new JMenuItem("刷新");
-        refreshItem.addActionListener(e -> myService.requestRefresh(true));
-        moreMenu.add(refreshItem);
-        myMoreButton.addActionListener(e -> moreMenu.show(myMoreButton, 0, myMoreButton.getHeight()));
+        myMoreButton.addActionListener(e -> {
+            JPopupMenu moreMenu = new JPopupMenu();
+            moreMenu.add(mySnapshotCheck);
+            moreMenu.addSeparator();
+            JMenuItem refreshItem = new JMenuItem("刷新");
+            refreshItem.addActionListener(a -> myService.requestRefresh(true));
+            moreMenu.add(refreshItem);
+
+            // The repository selector only matters for multi-root projects; keep the normal top bar
+            // focused on branches and expose repo switching here when it is actually needed.
+            List<GitRepository> repos = myService.getRepositories();
+            if (repos.size() > 1) {
+                moreMenu.addSeparator();
+                GitRepository selected = myService.getSelectedRepo();
+                for (GitRepository repo : repos) {
+                    JRadioButtonMenuItem item = new JRadioButtonMenuItem(
+                            repo.getRoot().getName() + " (" + myService.getBranchName(repo) + ")",
+                            selected != null && selected.getRoot().getPath().equals(repo.getRoot().getPath()));
+                    item.addActionListener(a -> {
+                        myService.selectRepo(repo.getRoot().getPath());
+                        myService.requestRefresh(true);
+                    });
+                    moreMenu.add(item);
+                }
+            }
+            moreMenu.show(myMoreButton, 0, myMoreButton.getHeight());
+        });
         myFilterField.getDocument().addDocumentListener(new DocumentAdapter() {
             @Override
             protected void textChanged(@NotNull DocumentEvent event) {
@@ -409,7 +411,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 disposeCombined();
             }
         }
-        reloadRepoCombo();
         updateHeader(snapshot);
         if (snapshot.status != BaseDiffService.Status.READY) {
             myBannerLabel.setText("");
@@ -1236,36 +1237,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     // ---------------------------------------------------------------- helpers
 
-    private void reloadRepoCombo() {
-        List<GitRepository> repos = myService.getRepositories();
-        StringBuilder signatureBuilder = new StringBuilder();
-        for (GitRepository repo : repos) {
-            signatureBuilder.append(repo.getRoot().getPath())
-                    .append('|').append(myService.getBranchName(repo)).append(';');
-        }
-        String signature = signatureBuilder.toString();
-        if (signature.equals(myRepoSignature) && myRepoCombo.getItemCount() > 0) {
-            return;
-        }
-        myRepoSignature = signature;
-
-        myUpdatingUi = true;
-        try {
-            myRepoCombo.removeAllItems();
-            GitRepository selected = myService.getSelectedRepo();
-            for (GitRepository repo : repos) {
-                RepoItem item = new RepoItem(repo.getRoot().getPath(), myService.getBranchName(repo));
-                myRepoCombo.addItem(item);
-                if (selected != null && selected.getRoot().getPath().equals(item.path)) {
-                    myRepoCombo.setSelectedItem(item);
-                }
-            }
-        } finally {
-            myUpdatingUi = false;
-        }
-        myRepoCombo.setEnabled(myRepoCombo.getItemCount() > 0);
-    }
-
     private @Nullable ChangeItem getSelectedItem() {
         TreePath path = myTree.getSelectionPath();
         if (path == null) {
@@ -1337,21 +1308,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     // ---------------------------------------------------------------- items
-
-    private static final class RepoItem {
-        final String path;
-        final String branch;
-
-        RepoItem(@NotNull String path, @NotNull String branch) {
-            this.path = path;
-            this.branch = branch;
-        }
-
-        @Override
-        public String toString() {
-            return new File(path).getName() + " (" + branch + ")";
-        }
-    }
 
     private static final class DirNode {
         final String path;
