@@ -260,8 +260,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         mySnapshotCheck.setToolTipText("勾选后不自动刷新，只有点击「刷新」才更新");
         myMoreButton = new JButton("⋯");
         myMoreButton.setToolTipText("更多操作");
-        myAllFilesButton = new JButton("连续滚动");
-        myAllFilesButton.setToolTipText("连续向下滚动查看所有文件（Show All Files In One Diff View）");
+        myAllFilesButton = new JButton("重新加载");
+        myAllFilesButton.setToolTipText("从第一个文件重新加载连续滚动视图");
         myAllFilesButton.setEnabled(false);
         myBanner = new JPanel(new BorderLayout());
         myBannerLabel = new JBLabel();
@@ -631,7 +631,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 myService.requestRefresh(true);
             }
         });
-        myAllFilesButton.addActionListener(e -> openAllFilesInOneDiffView());
+        myAllFilesButton.addActionListener(e -> reloadCombinedFromFirst());
         myMoreButton.addActionListener(e -> {
             JPopupMenu moreMenu = new JPopupMenu();
             moreMenu.add(mySnapshotCheck);
@@ -672,7 +672,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
             ChangeItem item = getSelectedItem();
             if (item != null) {
-                maybeLoadDiff(item, false);
+                scrollToFileInCombined(item.relPath);
             }
         });
         myTree.addMouseListener(new MouseAdapter() {
@@ -763,9 +763,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         mySnapshot = snapshot;
         if (snapshot.manual) {
             myRequestCache.clear();
-            if (myCombinedProcessor != null) {
-                disposeCombined();
-            }
         }
         updateHeader(snapshot);
         if (snapshot.status != BaseDiffService.Status.READY) {
@@ -798,6 +795,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             applyFilter(keepPath, snapshot.manual);
             if (pendingFile != null) {
                 selectLeafByPath(pendingFile);
+            }
+            ensureCombinedView();
+            if (pendingFile != null) {
+                String targetFile = pendingFile;
+                SwingUtilities.invokeLater(() -> SwingUtilities.invokeLater(
+                        () -> scrollToFileInCombined(targetFile)));
             }
             if (myAllItems.isEmpty()) {
                 clearDiff(snapshot.message == null ? "两个分支之间没有文件变更" : snapshot.message);
@@ -1012,8 +1015,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
             if (myCombinedProcessor != null) {
                 refreshCombinedView();
-            } else {
-                syncOpenDiffWithWorkingTree();
             }
             myService.requestRefresh(false);
         }, 350);
@@ -1320,7 +1321,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         } finally {
             mySuppressSelectionLoad = false;
         }
-        maybeLoadDiff(item, false);
+        scrollToFileInCombined(item.relPath);
     }
 
     private void recordNavigation(@NotNull String path) {
@@ -1353,14 +1354,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myNavIndex = next;
         myReplayingNav = true;
         try {
-            if (myCombinedProcessor != null) {
-                disposeCombined();
-            }
             myFilterAlarm.cancelAllRequests();
             if (!myFilterField.getText().isBlank()) {
                 myFilterField.setText("");
             }
             applyFilter(path, true);
+            scrollToFileInCombined(path);
         } finally {
             myReplayingNav = false;
         }
@@ -1614,39 +1613,78 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
      * single scrollable window instead of one diff at a time. Producers stay lazy, so only the
      * blocks the viewer preloads are actually read from Git.
      */
-    /** Toggle the embedded "all files, keep scrolling" view. */
-    private void openAllFilesInOneDiffView() {
-        if (myCombinedProcessor != null) {
-            disposeCombined();
-            ChangeItem selected = getSelectedItem();
-            if (selected != null) {
-                loadDiffAsync(selected);
-            } else {
-                clearDiff("选择左侧文件查看 diff");
-            }
+    /** Scroll the single continuous view to the given file without rebuilding it. */
+    private void scrollToFileInCombined(@NotNull String relativePath) {
+        ensureCombinedView();
+        if (myCombinedProcessor == null) {
             return;
         }
-        if (mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY || mySnapshot.changes.isEmpty()) {
+        Object viewer = combinedViewer(myCombinedProcessor);
+        if (viewer == null) {
+            return;
+        }
+        Object blockId = null;
+        for (CombinedBlockProducer block : myCombinedProcessor.getBlocks()) {
+            if (block.getId() instanceof CombinedPathBlockId pathId
+                    && relativePath.equals(String.valueOf(pathId.getTag()))) {
+                blockId = block.getId();
+                break;
+            }
+        }
+        if (blockId == null) {
+            return;
+        }
+        try {
+            Class<?> policyClass = Class.forName("com.intellij.diff.tools.combined.CombinedDiffViewer$ScrollPolicy");
+            Object policy = policyClass.getField("SCROLL_TO_BLOCK").get(null);
+            java.lang.reflect.Method select = viewer.getClass().getMethod("selectDiffBlock",
+                    Class.forName("com.intellij.diff.tools.combined.CombinedBlockId"), boolean.class, policyClass);
+            select.invoke(viewer, blockId, false, policy);
+        } catch (ReflectiveOperationException e) {
+            LOG.warn("Base Diff: failed to scroll combined view to " + relativePath, e);
+        }
+    }
+
+    private static @Nullable Object combinedViewer(@NotNull CombinedDiffComponentProcessor processor) {
+        try {
+            java.lang.reflect.Field field = processor.getClass().getDeclaredField("combinedViewer");
+            field.setAccessible(true);
+            return field.get(processor);
+        } catch (ReflectiveOperationException e) {
+            LOG.warn("Base Diff: combined viewer field unavailable", e);
+            return null;
+        }
+    }
+
+    private void reloadCombinedFromFirst() {
+        disposeCombined();
+        ensureCombinedView();
+    }
+
+    /**
+     * The tool window now has a single continuous view. Create it once and reuse it; ordinary file
+     * changes refresh block contents without destroying the viewer.
+     */
+    private void ensureCombinedView() {
+        if (myDisposed || mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY
+                || mySnapshot.changes.isEmpty() || myCombinedProcessor != null) {
             return;
         }
         List<CombinedBlockProducer> blocks = createCombinedBlocks();
         if (blocks.isEmpty()) {
             return;
         }
-
         CombinedDiffManagerImpl manager = new CombinedDiffManagerImpl(myProject);
         CombinedDiffComponentProcessor processor = createCombinedProcessor(manager);
         if (processor == null) {
             return;
         }
         processor.setBlocks(blocks);
-        myCombinedSignature = mySnapshot == null ? null : combinedSignature(mySnapshot);
+        myCombinedSignature = combinedSignature(mySnapshot);
         myCombinedProcessor = processor;
         myDiffHolder.add(processor.getComponent(), CARD_COMBINED);
         myDiffCards.show(myDiffHolder, CARD_COMBINED);
         myLoadedPath = null;
-        myAllFilesButton.setText("单文件");
-        myAllFilesButton.setToolTipText("切回单文件 diff（当前为全部文件连续滚动）");
     }
 
     private @NotNull List<CombinedBlockProducer> createCombinedBlocks() {
@@ -1760,8 +1798,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         myCombinedProcessor = null;
         myCombinedSignature = null;
-        myAllFilesButton.setText("连续滚动");
-        myAllFilesButton.setToolTipText("在一个可滚动视图中连续查看所有文件（Show All Files In One Diff View）");
+        myAllFilesButton.setText("重新加载");
+        myAllFilesButton.setToolTipText("从第一个文件重新加载连续滚动视图");
     }
 
     /**
