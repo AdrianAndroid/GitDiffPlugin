@@ -251,8 +251,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private int myScrollStableAttempts;
     /** Ignore programmatic 0-resets while the layout is still settling. */
     private long myScrollGuardUntil;
-    /** Last in-place content reload; the platform may zero the scrollbar shortly after it. */
-    private long myLastInPlaceReloadAt;
 
     // ---- inline Git blame columns (date / author) shown in the middle gutter of side-by-side blocks
     private final Map<String, FileAnnotation> myBlameAnnotations = new HashMap<>();
@@ -1565,6 +1563,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myCombinedScrollAlarm.cancelAllRequests();
             myRestoringCombinedScroll = false;
             myCombinedScrollTarget = -1;
+            myScrollGuardUntil = 0;
+            myCombinedAnchorPath = relativePath;
             recordNavigation(relativePath);
             schedulePersistPosition();
             LOG.info("Base Diff: navigated to " + relativePath);
@@ -1750,7 +1750,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             int target = Math.max(0, editor.visualLineToY(visualLine) + anchor.deltaY);
             int current = editor.getScrollingModel().getVerticalScrollOffset();
             if (Math.abs(current - target) > 2) {
-                editor.getScrollingModel().scrollVertically(target - current);
+                editor.getScrollingModel().scrollVertically(target);
             }
             int attempts = myInnerRestoreAttempts.getOrDefault(key, 0) + 1;
             if (attempts >= 4 || Math.abs(editor.getScrollingModel().getVerticalScrollOffset() - target) <= 2) {
@@ -2343,6 +2343,14 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (pane == null || pane.getVerticalScrollBar() == null) {
             return;
         }
+        // A new user gesture takes precedence over any delayed layout restoration.
+        pane.addMouseWheelListener(event -> cancelCombinedScrollRestore());
+        pane.getVerticalScrollBar().addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent event) {
+                cancelCombinedScrollRestore();
+            }
+        });
         pane.getVerticalScrollBar().addAdjustmentListener(event -> {
             if (myDisposed || myRestoringCombinedScroll || myCombinedProcessor != processor) {
                 return;
@@ -2369,14 +2377,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 });
                 return;
             }
-            if (value == 0 && myCombinedScrollTarget > 0
-                    && System.currentTimeMillis() - myLastInPlaceReloadAt < 4000) {
-                // Content reload/relayout zeroes the bar without user input; do not treat it as a
-                // deliberate scroll to the top.
-                LOG.info("Base Diff: ignored scroll reset to 0 shortly after content reload "
-                        + "(keeping target " + myCombinedScrollTarget + ")");
-                return;
-            }
             myCombinedScrollTarget = value;
             String path = currentCombinedPath();
             if (value == 0) {
@@ -2387,6 +2387,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 schedulePersistPosition();
             }
         });
+    }
+
+    private void cancelCombinedScrollRestore() {
+        myCombinedScrollAlarm.cancelAllRequests();
+        myRestoringCombinedScroll = false;
+        myScrollGuardUntil = 0;
     }
 
     private @NotNull List<CombinedBlockProducer> createCombinedBlocks() {
@@ -2455,11 +2461,21 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         String newLayout = blockLayoutKey(blocks);
         if (oldLayout.equals(newLayout)) {
             try {
+                if (live > 0 && scrollPane != null) {
+                    myCombinedScrollTarget = live;
+                    myRestoringCombinedScroll = true;
+                }
                 reloadCombinedInPlace(blocks);
+                if (myRestoringCombinedScroll && scrollPane != null) {
+                    myScrollStableAttempts = 0;
+                    myScrollGuardUntil = System.currentTimeMillis() + 5000;
+                    restoreCombinedScroll(scrollPane, myCombinedScrollTarget, 0);
+                }
                 LOG.info("Base Diff: content reloaded in place, blocks=" + blocks.size()
                         + ", scrollTarget=" + myCombinedScrollTarget + ", anchor=" + anchor);
                 return;
             } catch (ReflectiveOperationException e) {
+                myRestoringCombinedScroll = false;
                 LOG.warn("Base Diff: in-place reload unavailable, falling back to setBlocks", e);
             }
         }
@@ -2481,9 +2497,13 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         LOG.info("Base Diff: refreshing continuous view, blocks=" + blocks.size()
                 + ", scrollTarget=" + scroll + ", anchor=" + anchor);
+        if (scroll > 0 && scrollPane != null) {
+            myRestoringCombinedScroll = true;
+        }
         try {
             myCombinedProcessor.setBlocks(blocks);
         } catch (Exception e) {
+            myRestoringCombinedScroll = false;
             LOG.warn("Base Diff: failed to refresh combined view", e);
             return;
         }
@@ -2528,9 +2548,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             fresh.put(block.getId(), block);
         }
         requests.set(model, fresh);
-        model.getClass().getMethod("reload").invoke(model);
-        myLastInPlaceReloadAt = System.currentTimeMillis();
         markLoadedEditorsForInnerRestore();
+        model.getClass().getMethod("reload").invoke(model);
     }
 
     private void markLoadedEditorsForInnerRestore() {
@@ -2610,11 +2629,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (bar == null) {
                 return;
             }
-            int effective = Math.min(target, bar.getMaximum());
+            int effective = Math.min(target, Math.max(0, bar.getMaximum() - bar.getVisibleAmount()));
             if (bar.getValue() != effective) {
                 bar.setValue(effective);
             }
-            boolean stable = bar.getValue() == effective && bar.getMaximum() >= target;
+            boolean stable = bar.getValue() == effective
+                    && bar.getMaximum() - bar.getVisibleAmount() >= target;
             if (stable) {
                 myScrollStableAttempts++;
                 if (myScrollStableAttempts == 1) {
