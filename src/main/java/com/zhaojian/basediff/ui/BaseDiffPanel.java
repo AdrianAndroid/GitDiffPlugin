@@ -2279,6 +2279,21 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myCombinedAnchorPath = anchor;
         }
         invalidateWorkingBlame();
+        // Content edits (save / AI edit) do not change the block layout. Rebuilding every block in
+        // that case is what used to reset the scrollbar; reload the loaded requests in place.
+        List<CombinedBlockProducer> currentBlocks = myCombinedProcessor.getBlocks();
+        String oldLayout = blockLayoutKey(currentBlocks);
+        String newLayout = blockLayoutKey(blocks);
+        if (oldLayout.equals(newLayout)) {
+            try {
+                reloadCombinedInPlace(blocks);
+                LOG.info("Base Diff: content reloaded in place, blocks=" + blocks.size()
+                        + ", scrollTarget=" + myCombinedScrollTarget + ", anchor=" + anchor);
+                return;
+            } catch (ReflectiveOperationException e) {
+                LOG.warn("Base Diff: in-place reload unavailable, falling back to setBlocks", e);
+            }
+        }
         JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
         int scroll = -1;
         if (scrollPane != null && scrollPane.getVerticalScrollBar() != null) {
@@ -2309,6 +2324,40 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         } else {
             myRestoringCombinedScroll = false;
         }
+    }
+
+    /** Identity of the block list: path + git status for each block, in order. */
+    private static @NotNull String blockLayoutKey(@NotNull List<CombinedBlockProducer> blocks) {
+        StringBuilder builder = new StringBuilder();
+        for (CombinedBlockProducer block : blocks) {
+            if (block.getId() instanceof CombinedPathBlockId pathId) {
+                builder.append(pathId.getPath().getPath()).append(':');
+                Object status = pathId.getFileStatus();
+                builder.append(status == null ? "" : status.toString());
+                builder.append(';');
+            } else {
+                builder.append(block.getId().toString()).append(';');
+            }
+        }
+        return builder.toString();
+    }
+
+    /**
+     * Swap the producer map of the platform model and call reload() without onModelReset. The viewer
+     * then replaces each loaded block's DiffRequest in place, keeping block heights, scroll and the
+     * current selection untouched.
+     */
+    private void reloadCombinedInPlace(@NotNull List<CombinedBlockProducer> blocks)
+            throws ReflectiveOperationException {
+        Object model = myCombinedProcessor.getClass().getMethod("getModel").invoke(myCombinedProcessor);
+        java.lang.reflect.Field requests = model.getClass().getDeclaredField("_requests");
+        requests.setAccessible(true);
+        Map<Object, Object> fresh = new LinkedHashMap<>();
+        for (CombinedBlockProducer block : blocks) {
+            fresh.put(block.getId(), block);
+        }
+        requests.set(model, fresh);
+        model.getClass().getMethod("reload").invoke(model);
     }
 
     /**
