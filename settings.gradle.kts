@@ -1,1 +1,1 @@
-rootProject.name = "ASGitDiffPlugin"
+rootProject.name = "GitDiffPlugin"
