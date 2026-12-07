@@ -1611,7 +1611,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
      * unified diff lines.
      */
     private void scanBlameEditors() {
-        if (myDisposed || !myBlameEnabled || myCombinedProcessor == null) {
+        if (myDisposed || myCombinedProcessor == null) {
             return;
         }
         Object viewer = combinedViewer(myCombinedProcessor);
@@ -1623,6 +1623,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         myBlameProviders.keySet().removeIf(Editor::isDisposed);
+        myBlamePopupHandlers.keySet().removeIf(Editor::isDisposed);
         for (Map.Entry<?, ?> entry : blocks.entrySet()) {
             if (!(entry.getKey() instanceof CombinedPathBlockId pathId)) {
                 continue;
@@ -1642,12 +1643,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 trackInnerScroll(editors.get(i), innerKey(path, i, editors.size()));
             }
             restorePendingInnerScrolls(path, editors);
-            if (editors.size() < 2) {
-                continue;
+            for (Editor editor : editors) {
+                installBlamePopupAction(editor);
             }
-            installBlamePopupAction(editors.get(0));
-            installBlamePopupAction(editors.get(1));
-            if (!editors.get(0).getContentComponent().isShowing()) {
+            if (!myBlameEnabled || editors.size() < 2
+                    || !editors.get(0).getContentComponent().isShowing()) {
                 continue;
             }
             attachBlame(editors.get(0), myBlameBase.get(path), "base");
@@ -1673,8 +1673,17 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 field.setAccessible(true);
                 Object value = field.get(handler);
                 if (value instanceof DefaultActionGroup group) {
-                    group.addSeparator();
-                    group.add(new ToggleBlamePopupAction());
+                    boolean installed = false;
+                    for (var action : group.getChildren((AnActionEvent) null)) {
+                        if (action instanceof ToggleBlamePopupAction) {
+                            installed = true;
+                            break;
+                        }
+                    }
+                    if (!installed) {
+                        group.addSeparator();
+                        group.add(new ToggleBlamePopupAction());
+                    }
                     myBlamePopupHandlers.put(editor, (ContextMenuPopupHandler) handler);
                     LOG.info("Base Diff: blame toggle added to diff context menu ("
                             + handler.getClass().getSimpleName() + ")");
@@ -1695,7 +1704,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         @Override
         public void update(@NotNull AnActionEvent event) {
             event.getPresentation().setText(myBlameEnabled
-                    ? "隐藏 Git Blame 日期/作者" : "显示 Git Blame 日期/作者");
+                    ? "Hide Git Blame" : "Annotate with Git Blame");
             event.getPresentation().setEnabled(myCombinedProcessor != null);
         }
     }
