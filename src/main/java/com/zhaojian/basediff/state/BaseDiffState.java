@@ -30,6 +30,8 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
         public Integer fileDrawerWidth;
         /** Last file shown in the continuous view, per repository root. */
         public Map<String, String> lastFileByRepo = new LinkedHashMap<>();
+        /** Files whose diff block the user collapsed, per repository root. */
+        public Map<String, java.util.List<String>> collapsedFilesByRepo = new LinkedHashMap<>();
     }
 
     public static final class RepoState {
@@ -195,6 +197,26 @@ public final class BaseDiffState implements PersistentStateComponent<BaseDiffSta
         }
         String path = myState.lastFileByRepo.get(repoPath);
         return path == null || path.isBlank() ? null : path;
+    }
+
+    public synchronized @NotNull java.util.Set<String> getCollapsedFiles(@NotNull String repoPath) {
+        if (myState.collapsedFilesByRepo == null) {
+            return java.util.Set.of();
+        }
+        java.util.List<String> files = myState.collapsedFilesByRepo.get(repoPath);
+        return files == null ? java.util.Set.of() : new java.util.LinkedHashSet<>(files);
+    }
+
+    public synchronized void setCollapsedFiles(@NotNull String repoPath,
+                                               @NotNull java.util.Set<String> relativePaths) {
+        if (myState.collapsedFilesByRepo == null) {
+            myState.collapsedFilesByRepo = new LinkedHashMap<>();
+        }
+        if (relativePaths.isEmpty()) {
+            myState.collapsedFilesByRepo.remove(repoPath);
+        } else {
+            myState.collapsedFilesByRepo.put(repoPath, new java.util.ArrayList<>(relativePaths));
+        }
     }
 
     public synchronized void setLastFile(@NotNull String repoPath, @Nullable String relativePath) {

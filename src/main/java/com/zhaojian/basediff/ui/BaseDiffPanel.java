@@ -16,7 +16,9 @@ import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
 import com.intellij.diff.tools.combined.BlockBounds;
 import com.intellij.diff.tools.combined.CombinedBlockId;
 import com.intellij.diff.tools.combined.CombinedBlockProducer;
+import com.intellij.diff.tools.combined.CombinedCollapsibleDiffBlock;
 import com.intellij.diff.tools.combined.CombinedDiffBlock;
+import com.intellij.diff.tools.combined.CombinedDiffBlockListener;
 import com.intellij.diff.tools.combined.CombinedDiffBlocksPanel;
 import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
 import com.intellij.diff.tools.combined.CombinedDiffViewer;
@@ -137,6 +139,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -172,6 +175,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final JPanel myFileDrawer;
     private final Alarm myDrawerAlarm;
     private final Alarm myPositionAlarm;
+    private final Alarm myCollapseAlarm;
     private JComponent myOverlayBody;
     private boolean myDrawerExpanded;
     private boolean myDrawerPinned;
@@ -255,6 +259,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Map<String, BlameSource> myBlameTarget = new HashMap<>();
     private final Map<Editor, ContextMenuPopupHandler> myBlamePopupHandlers = new HashMap<>();
     private final Timer myBlameTimer;
+    /** Files whose continuous-view block the user collapsed; persisted per repository. */
+    private final Set<String> myCollapsedPaths = new LinkedHashSet<>();
+    private final Set<CombinedDiffBlock<?>> myCollapseSeenBlocks =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private boolean myCollapsedStateLoaded;
     private boolean myBlameEnabled;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
@@ -271,6 +280,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myLiveAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myDrawerAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myPositionAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
+        myCollapseAlarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
         myBlameEnabled = myService.isShowBlame();
         myBlameTimer = new Timer(700, e -> scanBlameEditors());
         myBlameTimer.setRepeats(true);
@@ -1602,6 +1612,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (path == null || !(entry.getValue() instanceof CombinedDiffBlock<?> block)) {
                 continue;
             }
+            trackBlockCollapse(block, path);
             List<Editor> editors = new ArrayList<>();
             collectBlameEditors(block.getBody(), editors);
             if (editors.size() < 2) {
@@ -1661,6 +1672,49 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                     ? "隐藏 Git Blame 日期/作者" : "显示 Git Blame 日期/作者");
             event.getPresentation().setEnabled(myCombinedProcessor != null);
         }
+    }
+
+    private void trackBlockCollapse(@NotNull CombinedDiffBlock<?> block, @NotNull String path) {
+        if (!(block instanceof CombinedCollapsibleDiffBlock<?> collapsible)) {
+            return;
+        }
+        if (!myCollapseSeenBlocks.add(block)) {
+            return;
+        }
+        collapsible.addListener(new CombinedDiffBlockListener() {
+            @Override
+            public void onCollapseStateChanged(com.intellij.diff.tools.combined.CombinedBlockId blockId,
+                                               boolean collapsed) {
+                if (myDisposed) {
+                    return;
+                }
+                if (collapsed) {
+                    myCollapsedPaths.add(path);
+                } else {
+                    myCollapsedPaths.remove(path);
+                }
+                LOG.info("Base Diff: block " + (collapsed ? "collapsed: " : "expanded: ") + path);
+                schedulePersistCollapsed();
+            }
+        }, this);
+        if (myCollapsedPaths.contains(path)) {
+            collapsible.setCollapsed(true);
+            LOG.info("Base Diff: restored collapsed block " + path);
+        }
+    }
+
+    private void schedulePersistCollapsed() {
+        if (myDisposed) {
+            return;
+        }
+        myCollapseAlarm.cancelAllRequests();
+        myCollapseAlarm.addRequest(() -> {
+            if (myDisposed || mySnapshot == null || mySnapshot.repoPath == null) {
+                return;
+            }
+            myService.setCollapsedFiles(mySnapshot.repoPath, myCollapsedPaths);
+            LOG.info("Base Diff: saved collapsed blocks=" + myCollapsedPaths.size());
+        }, 300);
     }
 
     private static @Nullable Map<?, ?> diffBlocks(@NotNull CombinedDiffViewer viewer) {
@@ -2137,6 +2191,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (myDisposed || mySnapshot == null || mySnapshot.status != BaseDiffService.Status.READY
                 || mySnapshot.changes.isEmpty() || myCombinedProcessor != null) {
             return;
+        }
+        if (!myCollapsedStateLoaded) {
+            myCollapsedStateLoaded = true;
+            myCollapsedPaths.addAll(myService.getCollapsedFiles(mySnapshot.repoPath));
+            LOG.info("Base Diff: loaded collapsed blocks=" + myCollapsedPaths.size());
         }
         if (myCombinedAnchorPath == null && myCombinedScrollTarget < 0) {
             // A new IDE session: resume the file that was being read last time.
@@ -2835,6 +2894,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myStatusAlarm.cancelAllRequests();
         myCombinedScrollAlarm.cancelAllRequests();
         myPositionAlarm.cancelAllRequests();
+        myCollapseAlarm.cancelAllRequests();
         myBlameTimer.stop();
         myPendingEdits.clear();
     }

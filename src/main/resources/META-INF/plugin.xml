@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.14.0</version>
+    <version>1.15.0</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.15.0：连续滚动的文件折叠状态持久化：折叠/展开按仓库记录到项目状态，重启或重建块后恢复；补充折叠/展开日志。</li>
             <li>1.14.0：根治「用着用着跳回开头」：文件内容变化但块列表未变时，直接替换平台 model 的 producer 映射并 reload，逐块原地更新 DiffRequest，不再 setBlocks 重建全部块；仅文件增删/状态变化才重建并恢复位置。</li>
             <li>1.13.0：代码整理：移除单文件 diff 面板/请求缓存/上下文抽屉延迟等死代码；统一连续滚动架构；补充过滤、树重建、抽屉、历史导航、实时刷新日志；右键/可见锚点等高噪声日志降为 debug。</li>
             <li>1.12.10：刷新时优先采用滚动条真实值，避免过期目标；恢复失败时按新内容高度钳制到最近合法偏移，不再回退到可能过期的文件锚点。</li>

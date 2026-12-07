@@ -374,6 +374,14 @@ public final class BaseDiffService implements Disposable {
         PropertiesComponent.getInstance().setValue(DRAWER_WIDTH_KEY, Math.max(240, Math.min(width, 900)), 360);
     }
 
+    public @NotNull java.util.Set<String> getCollapsedFiles(@NotNull String repoPath) {
+        return myState.getCollapsedFiles(repoPath);
+    }
+
+    public void setCollapsedFiles(@NotNull String repoPath, @NotNull java.util.Set<String> relativePaths) {
+        myState.setCollapsedFiles(repoPath, relativePaths);
+    }
+
     public @Nullable String getLastFile(@NotNull String repoPath) {
         return myState.getLastFile(repoPath);
     }
