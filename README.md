@@ -116,3 +116,11 @@ src/main/java/com/zhaojian/basediff/
 ├── ui/BranchPickerPopup.java     # 基准/目标分支可搜索下拉
 └── actions/                      # Tools 菜单入口
 ```
+
+---
+
+## 文档
+
+- [需求归档](docs/01-需求归档.md)
+- [经验总结](docs/02-经验总结.md)
+- [交接与当前进度（含诊断/构建/已知风险）](docs/03-交接与当前进度.md)
