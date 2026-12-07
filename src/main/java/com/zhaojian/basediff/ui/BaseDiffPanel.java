@@ -1674,7 +1674,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                     group.addSeparator();
                     group.add(new ToggleBlamePopupAction());
                     myBlamePopupHandlers.put(editor, (ContextMenuPopupHandler) handler);
-                    LOG.debug("Base Diff: blame toggle added to diff context menu ("
+                    LOG.info("Base Diff: blame toggle added to diff context menu ("
                             + handler.getClass().getSimpleName() + ")");
                     return;
                 }
@@ -1868,7 +1868,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             gutter.registerTextAnnotation(provider);
         }
         myBlameProviders.put(editor, new BlameAttachment(key, source.working, providers));
-        LOG.debug("Base Diff: blame attached, columns=" + providers.size() + ", key=" + key);
+        LOG.info("Base Diff: blame attached, columns=" + providers.size() + ", key=" + key);
     }
 
     private static @NotNull String blameKey(@NotNull String side, @NotNull BlameSource source) {
@@ -2171,7 +2171,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 int contentBottom = allBounds.get(allBounds.size() - 1).getMaxY();
                 if (maxScroll > 0 && contentBottom > 0) {
                     top = (int) ((long) value * contentBottom / maxScroll);
-                    LOG.debug("Base Diff: visible rect stale, using proportional top=" + top
+                    LOG.info("Base Diff: visible rect stale, using proportional top=" + top
                             + " (value=" + value + ", max=" + maxScroll + ")");
                 }
             }
