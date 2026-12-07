@@ -273,6 +273,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             this.deltaY = deltaY;
         }
     }
+    /** Cached scroll pane of the current combined viewer, used by restore/tracking. */
+    private JScrollPane myCombinedPane;
     private final Map<Editor, String> myInnerEditorKeys = new java.util.IdentityHashMap<>();
     private final Map<String, InnerAnchor> myInnerAnchors = new HashMap<>();
     private final Set<String> myInnerPendingKeys = new LinkedHashSet<>();
@@ -2374,8 +2376,10 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private void installCombinedScrollTracking(@NotNull CombinedDiffComponentProcessor processor) {
         JScrollPane pane = combinedScrollPane();
         if (pane == null || pane.getVerticalScrollBar() == null) {
+            LOG.warn("Base Diff: combined scroll tracking unavailable (pane=" + pane + ")");
             return;
         }
+        myCombinedPane = pane;
         // A new user gesture takes precedence over any delayed layout restoration.
         pane.addMouseWheelListener(event -> cancelCombinedScrollRestore());
         pane.getVerticalScrollBar().addMouseListener(new MouseAdapter() {
@@ -2508,7 +2512,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                     restoreCombinedScroll(scrollPane, myCombinedScrollTarget, 0);
                 }
                 LOG.info("Base Diff: content reloaded in place, blocks=" + blocks.size()
-                        + ", scrollTarget=" + myCombinedScrollTarget + ", anchor=" + anchor);
+                        + ", live=" + live + ", scrollTarget=" + myCombinedScrollTarget
+                        + ", restoring=" + myRestoringCombinedScroll + ", anchor=" + anchor);
                 return;
             } catch (ReflectiveOperationException e) {
                 myRestoringCombinedScroll = false;
@@ -2700,6 +2705,9 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
 
     /** The scroll pane that actually owns the continuous view; prefer the viewer's own field. */
     private @Nullable JScrollPane combinedScrollPane() {
+        if (myCombinedPane != null && myCombinedPane.getVerticalScrollBar() != null) {
+            return myCombinedPane;
+        }
         if (myCombinedProcessor == null) {
             return null;
         }
@@ -2755,6 +2763,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         myBlameTimer.stop();
         closeBlameProviders();
+        myCombinedPane = null;
         myCombinedProcessor = null;
         myCombinedSignature = null;
         myAllFilesButton.setText("重新加载");
