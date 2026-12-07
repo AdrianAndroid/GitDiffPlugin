@@ -55,6 +55,8 @@ import com.intellij.openapi.editor.ex.EditorPopupHandler;
 import com.intellij.openapi.editor.impl.ContextMenuPopupHandler;
 import com.intellij.openapi.editor.impl.EditorComponentImpl;
 import com.intellij.openapi.editor.impl.EditorImpl;
+import com.intellij.openapi.editor.LogicalPosition;
+import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
@@ -259,6 +261,21 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Map<String, BlameSource> myBlameTarget = new HashMap<>();
     private final Map<Editor, ContextMenuPopupHandler> myBlamePopupHandlers = new HashMap<>();
     private final Timer myBlameTimer;
+    /** Per diff editor: logical line + sub-line offset, preserved when git content reloads. */
+    private static final class InnerAnchor {
+        final int line;
+        final int deltaY;
+
+        InnerAnchor(int line, int deltaY) {
+            this.line = line;
+            this.deltaY = deltaY;
+        }
+    }
+    private final Map<Editor, String> myInnerEditorKeys = new java.util.IdentityHashMap<>();
+    private final Map<String, InnerAnchor> myInnerAnchors = new HashMap<>();
+    private final Set<String> myInnerPendingKeys = new LinkedHashSet<>();
+    private final Map<String, Integer> myInnerRestoreAttempts = new HashMap<>();
+    private final Map<String, Long> myInnerSuppressUntil = new HashMap<>();
     /** Files whose continuous-view block the user collapsed; persisted per repository. */
     private final Set<String> myCollapsedPaths = new LinkedHashSet<>();
     private final Set<CombinedDiffBlock<?>> myCollapseSeenBlocks =
@@ -1615,10 +1632,17 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             trackBlockCollapse(block, path);
             List<Editor> editors = new ArrayList<>();
             collectBlameEditors(block.getBody(), editors);
-            if (editors.size() < 2) {
+            if (editors.isEmpty()) {
                 continue;
             }
             editors.sort(java.util.Comparator.comparingInt(e -> e.getContentComponent().getX()));
+            for (int i = 0; i < editors.size(); i++) {
+                trackInnerScroll(editors.get(i), innerKey(path, i, editors.size()));
+            }
+            restorePendingInnerScrolls(path, editors);
+            if (editors.size() < 2) {
+                continue;
+            }
             installBlamePopupAction(editors.get(0));
             installBlamePopupAction(editors.get(1));
             if (!editors.get(0).getContentComponent().isShowing()) {
@@ -1671,6 +1695,70 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             event.getPresentation().setText(myBlameEnabled
                     ? "隐藏 Git Blame 日期/作者" : "显示 Git Blame 日期/作者");
             event.getPresentation().setEnabled(myCombinedProcessor != null);
+        }
+    }
+
+    private static @NotNull String innerKey(@NotNull String path, int index, int count) {
+        return path + (count > 1 && index == count - 1 ? "|R" : "|L");
+    }
+
+    private void trackInnerScroll(@NotNull Editor editor, @NotNull String key) {
+        if (myInnerEditorKeys.containsKey(editor)) {
+            return;
+        }
+        myInnerEditorKeys.put(editor, key);
+        if (myInnerAnchors.containsKey(key)) {
+            myInnerPendingKeys.add(key);
+            myInnerRestoreAttempts.putIfAbsent(key, 0);
+        }
+        editor.getScrollingModel().addVisibleAreaListener(event -> {
+            if (myDisposed || !myInnerEditorKeys.containsKey(editor)) {
+                return;
+            }
+            if (myInnerPendingKeys.contains(key)
+                    || System.currentTimeMillis() < myInnerSuppressUntil.getOrDefault(key, 0L)) {
+                return;
+            }
+            java.awt.Rectangle area = editor.getScrollingModel().getVisibleArea();
+            int visualLine = editor.yToVisualLine(area.y);
+            int logicalLine = editor.visualToLogicalPosition(new VisualPosition(visualLine, 0)).line;
+            int deltaY = area.y - editor.visualLineToY(visualLine);
+            myInnerAnchors.put(key, new InnerAnchor(logicalLine, deltaY));
+        });
+    }
+
+    private void restorePendingInnerScrolls(@NotNull String path, @NotNull List<Editor> editors) {
+        for (int i = 0; i < editors.size(); i++) {
+            Editor editor = editors.get(i);
+            String key = innerKey(path, i, editors.size());
+            if (!myInnerPendingKeys.contains(key)) {
+                continue;
+            }
+            InnerAnchor anchor = myInnerAnchors.get(key);
+            if (anchor == null) {
+                myInnerPendingKeys.remove(key);
+                continue;
+            }
+            if (editor.isDisposed()) {
+                myInnerPendingKeys.remove(key);
+                myInnerRestoreAttempts.remove(key);
+                continue;
+            }
+            int visualLine = editor.logicalToVisualPosition(new LogicalPosition(anchor.line, 0)).line;
+            int target = Math.max(0, editor.visualLineToY(visualLine) + anchor.deltaY);
+            int current = editor.getScrollingModel().getVerticalScrollOffset();
+            if (Math.abs(current - target) > 2) {
+                editor.getScrollingModel().scrollVertically(target - current);
+            }
+            int attempts = myInnerRestoreAttempts.getOrDefault(key, 0) + 1;
+            if (attempts >= 4 || Math.abs(editor.getScrollingModel().getVerticalScrollOffset() - target) <= 2) {
+                myInnerPendingKeys.remove(key);
+                myInnerRestoreAttempts.remove(key);
+                myInnerSuppressUntil.put(key, System.currentTimeMillis() + 800);
+                LOG.info("Base Diff: inner scroll restored to line " + anchor.line + " in " + path);
+            } else {
+                myInnerRestoreAttempts.put(key, attempts);
+            }
         }
     }
 
@@ -2417,6 +2505,39 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         requests.set(model, fresh);
         model.getClass().getMethod("reload").invoke(model);
+        markLoadedEditorsForInnerRestore();
+    }
+
+    private void markLoadedEditorsForInnerRestore() {
+        Object viewer = combinedViewer(myCombinedProcessor);
+        if (!(viewer instanceof CombinedDiffViewer combinedViewer)) {
+            return;
+        }
+        Map<?, ?> blocks = diffBlocks(combinedViewer);
+        if (blocks == null) {
+            return;
+        }
+        for (Map.Entry<?, ?> entry : blocks.entrySet()) {
+            if (!(entry.getKey() instanceof CombinedPathBlockId pathId)) {
+                continue;
+            }
+            String path = tagOf(pathId);
+            if (path == null || !(entry.getValue() instanceof CombinedDiffBlock<?> block)) {
+                continue;
+            }
+            List<Editor> editors = new ArrayList<>();
+            collectBlameEditors(block.getBody(), editors);
+            for (int i = 0; i < editors.size(); i++) {
+                String key = innerKey(path, i, editors.size());
+                if (myInnerAnchors.containsKey(key)) {
+                    myInnerPendingKeys.add(key);
+                    myInnerRestoreAttempts.put(key, 0);
+                }
+            }
+        }
+        if (!myInnerPendingKeys.isEmpty()) {
+            LOG.info("Base Diff: preserving inner scroll for " + myInnerPendingKeys.size() + " editor(s)");
+        }
     }
 
     /**
