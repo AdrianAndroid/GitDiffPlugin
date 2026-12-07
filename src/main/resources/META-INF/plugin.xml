@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.15.2</version>
+    <version>1.15.3</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.15.3：修复无操作时跳首个文件：内容原地刷新后平台可能把滚动条清零，4 秒窗口内的 0 不被当成用户置顶；结构变化捕获时若实时值为 0 而已有目标，保留最后偏移与文件锚点。</li>
             <li>1.15.2：保留详细诊断日志（INFO）：Blame 加载/挂载/失效、右键注入、visibleRect 校正、块折叠、滚动恢复、位置保存/恢复等，便于实机定位。</li>
             <li>1.15.1：保留文件内阅读位置：记录每个 diff 编辑器的逻辑行与行内偏移，内容原地刷新/编辑器重建后恢复，避免跳到当前文件开头；短暂重布局产生的位置清零不覆盖记录。</li>
             <li>1.15.0：连续滚动的文件折叠状态持久化：折叠/展开按仓库记录到项目状态，重启或重建块后恢复；补充折叠/展开日志。</li>

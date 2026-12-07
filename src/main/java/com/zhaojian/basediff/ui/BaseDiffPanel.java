@@ -251,6 +251,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private int myScrollStableAttempts;
     /** Ignore programmatic 0-resets while the layout is still settling. */
     private long myScrollGuardUntil;
+    /** Last in-place content reload; the platform may zero the scrollbar shortly after it. */
+    private long myLastInPlaceReloadAt;
 
     // ---- inline Git blame columns (date / author) shown in the middle gutter of side-by-side blocks
     private final Map<String, FileAnnotation> myBlameAnnotations = new HashMap<>();
@@ -2367,8 +2369,19 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 });
                 return;
             }
+            if (value == 0 && myCombinedScrollTarget > 0
+                    && System.currentTimeMillis() - myLastInPlaceReloadAt < 4000) {
+                // Content reload/relayout zeroes the bar without user input; do not treat it as a
+                // deliberate scroll to the top.
+                LOG.info("Base Diff: ignored scroll reset to 0 shortly after content reload "
+                        + "(keeping target " + myCombinedScrollTarget + ")");
+                return;
+            }
             myCombinedScrollTarget = value;
             String path = currentCombinedPath();
+            if (value == 0) {
+                LOG.info("Base Diff: user scrolled to top, clearing saved offset");
+            }
             if (path != null) {
                 myCombinedAnchorPath = path;
                 schedulePersistPosition();
@@ -2421,9 +2434,18 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             LOG.info("Base Diff: refresh skipped, no blocks");
             return;
         }
+        JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
+        int live = scrollPane == null || scrollPane.getVerticalScrollBar() == null
+                ? -1 : scrollPane.getVerticalScrollBar().getValue();
+        // The platform can zero the scrollbar on its own during block content updates without any
+        // user scroll. A genuine scroll to the top is recorded by the adjustment listener (the
+        // target becomes 0), so in that case keep the last known offset and file anchor.
+        boolean programmaticZero = live == 0 && myCombinedScrollTarget > 0;
         String anchor = currentCombinedPath();
-        if (anchor != null) {
+        if (anchor != null && !programmaticZero) {
             myCombinedAnchorPath = anchor;
+        } else if (programmaticZero && myCombinedAnchorPath != null) {
+            anchor = myCombinedAnchorPath;
         }
         invalidateWorkingBlame();
         // Content edits (save / AI edit) do not change the block layout. Rebuilding every block in
@@ -2441,13 +2463,15 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 LOG.warn("Base Diff: in-place reload unavailable, falling back to setBlocks", e);
             }
         }
-        JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
         int scroll = -1;
-        if (scrollPane != null && scrollPane.getVerticalScrollBar() != null) {
-            int live = scrollPane.getVerticalScrollBar().getValue();
+        if (live >= 0) {
             if (myRestoringCombinedScroll && myCombinedScrollTarget >= 0) {
                 // A restore is already pending; setBlocks may have reset the live bar to 0.
                 scroll = myCombinedScrollTarget;
+            } else if (programmaticZero) {
+                scroll = myCombinedScrollTarget;
+                LOG.info("Base Diff: live scroll is 0 without a user scroll, keeping last offset "
+                        + scroll);
             } else {
                 // No restore in flight: the live bar reflects the real position. The stored target
                 // can be stale after the platform clamps the scrollbar during layout.
@@ -2505,6 +2529,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
         requests.set(model, fresh);
         model.getClass().getMethod("reload").invoke(model);
+        myLastInPlaceReloadAt = System.currentTimeMillis();
         markLoadedEditorsForInnerRestore();
     }
 
