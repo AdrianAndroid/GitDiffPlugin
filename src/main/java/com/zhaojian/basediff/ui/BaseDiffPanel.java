@@ -46,6 +46,7 @@ import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.editor.Document;
@@ -60,6 +61,7 @@ import com.intellij.openapi.editor.VisualPosition;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
+import com.intellij.openapi.editor.event.EditorMouseEvent;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
@@ -1665,8 +1667,30 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         for (EditorPopupHandler handler : new ArrayList<>(impl.getPopupHandlers())) {
-            if (!(handler instanceof ContextMenuPopupHandler)) {
+            if (!(handler instanceof ContextMenuPopupHandler menu)) {
                 continue;
+            }
+            if (handler instanceof ContextMenuPopupHandler.ById byId) {
+                // This variant resolves a registered action group by id at popup time; wrap it so the
+                // menu keeps all original entries plus our toggle.
+                impl.uninstallPopupHandler(handler);
+                ContextMenuPopupHandler replacement = new ContextMenuPopupHandler() {
+                    @Override
+                    public @Nullable ActionGroup getActionGroup(@NotNull EditorMouseEvent event) {
+                        DefaultActionGroup combined = new DefaultActionGroup();
+                        ActionGroup original = byId.getActionGroup(event);
+                        if (original != null) {
+                            combined.add(original);
+                        }
+                        combined.addSeparator();
+                        combined.add(new ToggleBlamePopupAction());
+                        return combined;
+                    }
+                };
+                impl.installPopupHandler(replacement);
+                myBlamePopupHandlers.put(editor, replacement);
+                LOG.info("Base Diff: blame toggle added to diff context menu (ById wrapper)");
+                return;
             }
             try {
                 java.lang.reflect.Field field = handler.getClass().getDeclaredField("myActionGroup");
@@ -1684,7 +1708,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                         group.addSeparator();
                         group.add(new ToggleBlamePopupAction());
                     }
-                    myBlamePopupHandlers.put(editor, (ContextMenuPopupHandler) handler);
+                    myBlamePopupHandlers.put(editor, menu);
                     LOG.info("Base Diff: blame toggle added to diff context menu ("
                             + handler.getClass().getSimpleName() + ")");
                     return;
@@ -2327,7 +2351,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         scanBlameEditors();
         int target = myCombinedScrollTarget;
         if (target > 0) {
-            JScrollPane pane = findScrollPane(processor.getComponent());
+            JScrollPane pane = combinedScrollPane();
             if (pane != null) {
                 myRestoringCombinedScroll = true;
                 myScrollStableAttempts = 0;
@@ -2348,7 +2372,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
      * can return there. Programmatic restores are ignored.
      */
     private void installCombinedScrollTracking(@NotNull CombinedDiffComponentProcessor processor) {
-        JScrollPane pane = findScrollPane(processor.getComponent());
+        JScrollPane pane = combinedScrollPane();
         if (pane == null || pane.getVerticalScrollBar() == null) {
             return;
         }
@@ -2449,9 +2473,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             LOG.info("Base Diff: refresh skipped, no blocks");
             return;
         }
-        JScrollPane scrollPane = findScrollPane(myCombinedProcessor.getComponent());
+        JScrollPane scrollPane = combinedScrollPane();
         int live = scrollPane == null || scrollPane.getVerticalScrollBar() == null
                 ? -1 : scrollPane.getVerticalScrollBar().getValue();
+        if (scrollPane == null) {
+            LOG.warn("Base Diff: combined scroll pane unavailable, live scroll unknown");
+        }
         // The platform can zero the scrollbar on its own during block content updates without any
         // user scroll. A genuine scroll to the top is recorded by the adjustment listener (the
         // target becomes 0), so in that case keep the last known offset and file anchor.
@@ -2669,6 +2696,27 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             // and an early setValue is clamped to the old maximum.
             restoreCombinedScroll(scrollPane, target, attempt + 1);
         }, attempt == 0 ? 40 : 120);
+    }
+
+    /** The scroll pane that actually owns the continuous view; prefer the viewer's own field. */
+    private @Nullable JScrollPane combinedScrollPane() {
+        if (myCombinedProcessor == null) {
+            return null;
+        }
+        Object viewer = combinedViewer(myCombinedProcessor);
+        if (viewer instanceof CombinedDiffViewer combinedViewer) {
+            try {
+                java.lang.reflect.Field field = combinedViewer.getClass().getDeclaredField("scrollPane");
+                field.setAccessible(true);
+                if (field.get(combinedViewer) instanceof JScrollPane pane) {
+                    return pane;
+                }
+            } catch (ReflectiveOperationException e) {
+                LOG.info("Base Diff: viewer scrollPane field unavailable: " + e);
+            }
+            return findScrollPane(combinedViewer.getComponent());
+        }
+        return findScrollPane(myCombinedProcessor.getComponent());
     }
 
     private static @Nullable JScrollPane findScrollPane(@Nullable Component component) {
