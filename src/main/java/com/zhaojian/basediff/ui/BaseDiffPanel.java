@@ -2,7 +2,6 @@ package com.zhaojian.basediff.ui;
 
 import com.intellij.diff.DiffDialogHints;
 import com.intellij.diff.DiffManager;
-import com.intellij.diff.DiffRequestPanel;
 import com.intellij.diff.chains.DiffRequestProducer;
 import com.intellij.diff.chains.DiffRequestProducerException;
 import com.intellij.diff.chains.SimpleDiffRequestChain;
@@ -33,7 +32,6 @@ import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
-import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
@@ -46,13 +44,11 @@ import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.EditorGutter;
 import com.intellij.openapi.editor.TextAnnotationGutterProvider;
-import com.intellij.openapi.editor.event.EditorMouseEvent;
 import com.intellij.openapi.editor.ex.EditorPopupHandler;
 import com.intellij.openapi.editor.impl.ContextMenuPopupHandler;
 import com.intellij.openapi.editor.impl.EditorComponentImpl;
@@ -61,7 +57,6 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.command.WriteCommandAction;
-import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
 import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent;
@@ -85,7 +80,6 @@ import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextField;
-import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener;
 import com.intellij.util.Alarm;
@@ -99,7 +93,6 @@ import org.jetbrains.annotations.Nullable;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
-import javax.swing.JCheckBox;
 import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JMenuItem;
 import javax.swing.JRadioButtonMenuItem;
@@ -138,7 +131,6 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
 import java.awt.Window;
-import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -155,15 +147,14 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Main tool window UI.
  *
- * <p>Everything except the header, the banner and the empty states is delegated to
- * the platform: the diff viewer is an embedded {@link DiffRequestPanel}, and the
- * standard diff window is opened through {@link DiffManager}.
+ * <p>Everything except the header, the banner, the file drawer and the empty states is delegated
+ * to the platform: the only diff surface is the embedded {@link CombinedDiffViewer}, and double
+ * clicking a file opens the standard diff window through {@link DiffManager}.
  */
 public final class BaseDiffPanel extends JPanel implements Disposable {
 
     private static final Logger LOG = Logger.getInstance(BaseDiffPanel.class);
 
-    private static final String CARD_DIFF = "diff";
     private static final String CARD_PLACEHOLDER = "placeholder";
     private static final String CARD_COMBINED = "combined";
 
@@ -188,7 +179,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private int myDrawerDragStartX;
     private int myDrawerDragStartWidth;
     private boolean myDrawerDragging;
-    private boolean myPendingExternalDrawerOpen;
     private Window myRootWindow;
     private final java.awt.event.WindowStateListener myWindowStateListener = event -> {
         if ((event.getNewState() & java.awt.Frame.ICONIFIED) != 0) {
@@ -204,7 +194,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final JPanel myDiffHolder;
     private final CardLayout myDiffCards;
     private final JBLabel myPlaceholder;
-    private final DiffRequestPanel myDiffPanel;
 
     private final Alarm myEditableAlarm;
     private final Alarm myFilterAlarm;
@@ -236,20 +225,11 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     /** Set while we push an external file change into an editable diff document, to avoid writing it back. */
     private volatile boolean mySuppressEditableSave;
     private final Map<VirtualFile, Document> myPendingEdits = new ConcurrentHashMap<>();
-    /** Small LRU of already-built requests; avoids re-reading Git blobs when switching files. */
-    private final Map<String, DiffRequest> myRequestCache = new java.util.LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, DiffRequest> eldest) {
-            return size() > 24;
-        }
-    };
-
     private List<ChangeItem> myAllItems = List.of();
     private List<ChangeItem> myFilteredItems = List.of();
     /** Paths currently present in the diff; live updates only listen for these files. */
     private volatile Set<String> myChangedPaths = Set.of();
     private BaseDiffService.Snapshot mySnapshot;
-    private String myLoadedPath;
     private CombinedDiffComponentProcessor myCombinedProcessor;
     private String myCombinedSignature;
     /**
@@ -276,7 +256,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Map<Editor, ContextMenuPopupHandler> myBlamePopupHandlers = new HashMap<>();
     private final Timer myBlameTimer;
     private boolean myBlameEnabled;
-    private boolean myUpdatingUi;
     private boolean mySuppressSelectionLoad;
     private boolean myDisposed;
 
@@ -339,11 +318,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myPlaceholder.setHorizontalAlignment(SwingConstants.CENTER);
         myPlaceholder.setVerticalAlignment(SwingConstants.CENTER);
         myDiffHolder.add(myPlaceholder, CARD_PLACEHOLDER);
-        myDiffPanel = DiffManager.getInstance().createRequestPanel(project, this, null);
-        if (myDiffPanel != null) {
-            myDiffHolder.add(myDiffPanel.getComponent(), CARD_DIFF);
-        }
-
         myFileDrawer.setVisible(myDrawerExpanded);
         addComponentListener(new java.awt.event.ComponentAdapter() {
             @Override
@@ -528,6 +502,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void toggleFileDrawer() {
+        LOG.info("Base Diff: toggling file drawer (expanded=" + myDrawerExpanded
+                + ", pinned=" + myDrawerPinned + ", width=" + myDrawerWidth + ")");
         setFileDrawerExpanded(!myDrawerExpanded, true, true);
     }
 
@@ -635,18 +611,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }, 300);
     }
 
-    private void scheduleDrawerAfterContextOpen() {
-        if (!myDrawerExpanded || myDrawerPinned || myDisposed) {
-            return;
-        }
-        myDrawerAlarm.cancelAllRequests();
-        myDrawerAlarm.addRequest(() -> {
-            if (!myDisposed && !myDrawerPinned && myDrawerExpanded) {
-                setFileDrawerExpanded(false, true, false);
-            }
-        }, 400);
-    }
-
     private void showTransientStatus(@NotNull String text) {
         myTransientStatus = text;
         myTransientStatusUntil = System.currentTimeMillis() + 2500;
@@ -727,7 +691,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             @Override
             protected void textChanged(@NotNull DocumentEvent event) {
                 myFilterAlarm.cancelAllRequests();
-                myFilterAlarm.addRequest(() -> applyFilter(getSelectedPath(), false), 150);
+                myFilterAlarm.addRequest(() -> applyFilter(getSelectedPath()), 150);
             }
         });
         myTree.addTreeSelectionListener(e -> {
@@ -830,18 +794,12 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 + ", base=" + snapshot.baseBranch + ", target=" + snapshot.targetBranch
                 + ", changes=" + (snapshot.changes == null ? 0 : snapshot.changes.size()));
         mySnapshot = snapshot;
-        if (snapshot.manual) {
-            myRequestCache.clear();
-        }
         updateHeader(snapshot);
         if (snapshot.status != BaseDiffService.Status.READY) {
             myBannerLabel.setText("");
         }
 
         String keepPath = getSelectedPath();
-        if (keepPath == null) {
-            keepPath = myLoadedPath;
-        }
 
         if (snapshot.status == BaseDiffService.Status.READY) {
             List<ChangeItem> items = new ArrayList<>();
@@ -856,7 +814,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             rebuildBlameSources(snapshot);
             String pendingFile = myService.consumePendingFilePath();
             if (pendingFile != null) {
-                myPendingExternalDrawerOpen = true;
                 setFileDrawerExpanded(true, true, false);
             }
             if (pendingFile != null && !myFilterField.getText().isBlank()) {
@@ -865,7 +822,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             // Create the single continuous view before any selection/filter logic runs, otherwise
             // selecting the first tree node starts a single-file diff load that later covers it.
             ensureCombinedView();
-            applyFilter(keepPath, snapshot.manual);
+            applyFilter(keepPath);
             if (pendingFile != null) {
                 selectLeafByPath(pendingFile);
             }
@@ -902,7 +859,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }
     }
 
-    private void applyFilter(@Nullable String keepPath, boolean forceDiffReload) {
+    private void applyFilter(@Nullable String keepPath) {
         String query = myFilterField.getText().trim().toLowerCase(Locale.ROOT);
         List<ChangeItem> filtered = new ArrayList<>();
         for (ChangeItem item : myAllItems) {
@@ -911,6 +868,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             }
         }
         myFilteredItems = filtered;
+        LOG.info("Base Diff: filter query='" + query + "', items=" + myAllItems.size()
+                + ", matched=" + filtered.size() + ", keepPath=" + keepPath);
 
         mySuppressSelectionLoad = true;
         try {
@@ -997,6 +956,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         if (myTree.getSelectionCount() == 0 && !myFilteredItems.isEmpty()) {
             selectFirstLeaf();
         }
+        LOG.info("Base Diff: tree rebuilt, rows=" + myTree.getRowCount()
+                + ", flat=" + flat + ", selected=" + getSelectedPath());
     }
 
     private void updateHeader(@NotNull BaseDiffService.Snapshot snapshot) {
@@ -1087,6 +1048,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         myLiveAlarm.cancelAllRequests();
+        LOG.info("Base Diff: scheduled live refresh (changedPaths=" + myChangedPaths.size() + ")");
         myLiveAlarm.addRequest(() -> {
             if (myDisposed) {
                 return;
@@ -1098,69 +1060,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         }, 350);
     }
 
-    /**
-     * Push the latest file/editor content into the already-open diff document. The viewer rediffs in
-     * place, so the selected file, scroll position and gutter actions stay usable.
-     */
-    private void syncOpenDiffWithWorkingTree() {
-        if (myCombinedProcessor != null || mySnapshot == null || !mySnapshot.includeWorkingTree
-                || myLoadedPath == null) {
-            return;
-        }
-        DiffRequest request = myRequestCache.get(myLoadedPath);
-        if (!(request instanceof ContentDiffRequest)) {
-            return;
-        }
-        List<DiffContent> contents = ((ContentDiffRequest) request).getContents();
-        if (contents.size() < 2 || !(contents.get(1) instanceof DocumentContent)) {
-            return;
-        }
-        Document target = ((DocumentContent) contents.get(1)).getDocument();
-        VirtualFile file = null;
-        for (Change change : mySnapshot.changes) {
-            if (myLoadedPath.equals(BaseDiffService.getChangePath(change, mySnapshot.repoPath))) {
-                ContentRevision after = change.getAfterRevision();
-                file = after == null ? null : after.getFile().getVirtualFile();
-                break;
-            }
-        }
-        final VirtualFile resolvedFile = file;
-        if (resolvedFile == null || !resolvedFile.isValid()) {
-            return;
-        }
-        Document live = ApplicationManager.getApplication().runReadAction(
-                (com.intellij.openapi.util.Computable<Document>)
-                        () -> FileDocumentManager.getInstance().getDocument(resolvedFile));
-        String latest;
-        try {
-            if (live != null && FileDocumentManager.getInstance().isDocumentUnsaved(live)) {
-                latest = live.getText();
-            } else {
-                latest = VfsUtilCore.loadText(resolvedFile);
-            }
-        } catch (Exception e) {
-            return;
-        }
-        if (latest.equals(target.getText())) {
-            return;
-        }
-        mySuppressEditableSave = true;
-        try {
-            WriteCommandAction.runWriteCommandAction(myProject, () -> replaceMinimalRange(target, latest));
-            clearUndoHistory(target);
-            LOG.info("Base Diff: live-synced " + myLoadedPath);
-        } catch (Exception e) {
-            LOG.warn("Base Diff: live sync failed for " + myLoadedPath, e);
-        } finally {
-            mySuppressEditableSave = false;
-        }
-    }
-
-    /**
-     * Replace only the changed middle range instead of calling Document.setText. The diff viewer can
-     * rediff in place and the viewport/caret stay anchored to the surrounding unchanged lines, so the
-     * user does not get thrown back to the top of the file on every keystroke.
-     */
     private static void replaceMinimalRange(@NotNull Document document, @NotNull String updated) {
         String current = document.getText();
         if (current.equals(updated)) {
@@ -1432,6 +1331,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             return;
         }
         String path = myNavHistory.get(next);
+        LOG.info("Base Diff: history navigation " + (delta < 0 ? "back" : "forward") + " -> " + path);
         myNavIndex = next;
         myReplayingNav = true;
         try {
@@ -1439,7 +1339,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             if (!myFilterField.getText().isBlank()) {
                 myFilterField.setText("");
             }
-            applyFilter(path, true);
+            applyFilter(path);
             scrollToFileInCombined(path);
         } finally {
             myReplayingNav = false;
@@ -1455,96 +1355,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         return false;
     }
 
-    private void maybeLoadDiff(@NotNull ChangeItem item, boolean force) {
-        if (myCombinedProcessor != null) {
-            // The continuous all-files view stays until the user explicitly switches back.
-            return;
-        }
-        if (!force && item.relPath.equals(myLoadedPath)) {
-            return;
-        }
-        loadDiffAsync(item);
-    }
-
-    private void afterDiffShown() {
-        if (myPendingExternalDrawerOpen) {
-            myPendingExternalDrawerOpen = false;
-            scheduleDrawerAfterContextOpen();
-        }
-    }
-
-    private void loadDiffAsync(@NotNull ChangeItem item) {
-        disposeCombined();
-        DiffRequest cached = myRequestCache.get(item.relPath);
-        if (cached != null && myDiffPanel != null) {
-            myDiffCards.show(myDiffHolder, CARD_DIFF);
-            myDiffPanel.setRequest(cached);
-            myLoadedPath = item.relPath;
-            recordNavigation(item.relPath);
-            afterDiffShown();
-            return;
-        }
-        myLoadedPath = null;
-        myPlaceholder.setText(toHtml("正在加载 diff…"));
-        myDiffCards.show(myDiffHolder, CARD_PLACEHOLDER);
-
-        Change change = item.change;
-        String relPath = item.relPath;
-        BaseDiffService.Snapshot snapshotAtRequest = mySnapshot;
-        boolean includeWorkingTree = snapshotAtRequest != null && snapshotAtRequest.includeWorkingTree;
-
-        Task.Backgroundable task = new Task.Backgroundable(myProject, "Base Diff: 加载 " + item.name, true) {
-            @Override
-            public void run(@NotNull ProgressIndicator indicator) {
-                DiffRequest request = null;
-                String error = null;
-                try {
-                    request = createHighlightedRequest(change, includeWorkingTree, indicator);
-                    if (request == null) {
-                        error = "无法为该文件生成 diff（可能是二进制或不受支持的文件类型）";
-                    } else {
-                        LOG.info("Base Diff: diff request for " + relPath + " -> " + describeRequest(request));
-                    }
-                } catch (ProcessCanceledException canceled) {
-                    return;
-                } catch (Exception e) {
-                    error = e.getMessage() == null ? e.toString() : e.getMessage();
-                }
-
-                DiffRequest finalRequest = request;
-                String finalError = error;
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    if (myDisposed || mySnapshot != snapshotAtRequest || !relPath.equals(getSelectedPath())) {
-                        return;
-                    }
-                    if (finalRequest != null && myDiffPanel != null) {
-                        myRequestCache.put(relPath, finalRequest);
-                        myDiffCards.show(myDiffHolder, CARD_DIFF);
-                        myDiffPanel.setRequest(finalRequest);
-                        myLoadedPath = relPath;
-                        recordNavigation(relPath);
-                        afterDiffShown();
-                    } else {
-                        clearDiff(finalError == null ? "没有可用的 diff" : finalError);
-                    }
-                }, ModalityState.any());
-            }
-        };
-        ProgressManager.getInstance().run(task);
-    }
-
-    /**
-     * VCS revision contents have no real VirtualFile. Creating DiffContent from a FilePath alone can lose
-     * the file type, which disables syntax highlighting in the diff editor. Build the content with an
-     * explicit FileType. Do NOT attach a fake VirtualFile: that would run PSI/daemon analysis and paint
-     * false "unresolved symbol" errors on historical content. Without a highlight file the platform
-     * creates a syntax-only highlighter, which is exactly what a diff preview needs.
-     */
-    /**
-     * ArkTS (.ets) is registered by DevEco's own file type, but a diff request can occasionally fall
-     * back to PlainText. Resolve by language ID as well, and only set LANGUAGE when the platform
-     * actually has a syntax highlighter, otherwise let DiffUtil's FileType branch handle it.
-     */
     private @Nullable Language resolveLanguage(@NotNull FileType fileType, @NotNull String fileName) {
         Language language = fileType instanceof LanguageFileType ? ((LanguageFileType) fileType).getLanguage() : null;
         if (language == null) {
@@ -1675,8 +1485,8 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     }
 
     private void clearDiff(@NotNull String message) {
+        LOG.info("Base Diff: clearing diff view: " + message);
         disposeCombined();
-        myLoadedPath = null;
         myPlaceholder.setText(toHtml(message));
         myDiffCards.show(myDiffHolder, CARD_PLACEHOLDER);
     }
@@ -1726,6 +1536,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             myCombinedScrollAlarm.cancelAllRequests();
             myRestoringCombinedScroll = false;
             myCombinedScrollTarget = -1;
+            recordNavigation(relativePath);
             schedulePersistPosition();
             LOG.info("Base Diff: navigated to " + relativePath);
         } catch (ReflectiveOperationException e) {
@@ -1828,7 +1639,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                     group.addSeparator();
                     group.add(new ToggleBlamePopupAction());
                     myBlamePopupHandlers.put(editor, (ContextMenuPopupHandler) handler);
-                    LOG.info("Base Diff: blame toggle added to diff context menu ("
+                    LOG.debug("Base Diff: blame toggle added to diff context menu ("
                             + handler.getClass().getSimpleName() + ")");
                     return;
                 }
@@ -1915,7 +1726,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
             gutter.registerTextAnnotation(provider);
         }
         myBlameProviders.put(editor, new BlameAttachment(key, source.working, providers));
-        LOG.info("Base Diff: blame attached, columns=" + providers.size() + ", key=" + key);
+        LOG.debug("Base Diff: blame attached, columns=" + providers.size() + ", key=" + key);
     }
 
     private static @NotNull String blameKey(@NotNull String side, @NotNull BlameSource source) {
@@ -2218,7 +2029,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 int contentBottom = allBounds.get(allBounds.size() - 1).getMaxY();
                 if (maxScroll > 0 && contentBottom > 0) {
                     top = (int) ((long) value * contentBottom / maxScroll);
-                    LOG.info("Base Diff: visible rect stale, using proportional top=" + top
+                    LOG.debug("Base Diff: visible rect stale, using proportional top=" + top
                             + " (value=" + value + ", max=" + maxScroll + ")");
                 }
             }
@@ -2353,7 +2164,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myCombinedProcessor = processor;
         myDiffHolder.add(processor.getComponent(), CARD_COMBINED);
         myDiffCards.show(myDiffHolder, CARD_COMBINED);
-        myLoadedPath = null;
         installCombinedScrollTracking(processor);
         myBlameTimer.restart();
         scanBlameEditors();
@@ -2978,7 +2788,6 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
         myPositionAlarm.cancelAllRequests();
         myBlameTimer.stop();
         myPendingEdits.clear();
-        myRequestCache.clear();
     }
 
     // ---------------------------------------------------------------- items
