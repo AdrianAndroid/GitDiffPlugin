@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.zhaojian.basediff</id>
     <name>Base Diff</name>
-    <version>1.15.7</version>
+    <version>1.15.8</version>
     <vendor url="https://github.com/AdrianAndroid">zhaojian</vendor>
 
     <description><![CDATA[Base Diff compares any two branches and keeps the view up to date in Android Studio and DevEco Studio.
@@ -16,6 +16,7 @@
         <p>diff 渲染、文件列表样式、标准 Diff 窗口均复用平台组件。</p>]]></description>
     <change-notes><![CDATA[
         <ul>
+            <li>1.15.8：右键菜单注入兼容匿名/继承的 popup handler（沿父类查找 myActionGroup），失败日志按 handler 类去重，避免刷屏。</li>
             <li>1.15.7：连续视图启动时缓存真实的 viewer.scrollPane，刷新/恢复不再重复查找；原地刷新日志增加 live/restoring 信息，恢复失败不再静默。</li>
             <li>1.15.6：修复「跳到当前文件顶部」：滚动恢复/监听改为直接使用 CombinedDiffViewer 私有 scrollPane（processor 组件上可能找不到），原地刷新后的外层恢复不再静默跳过；Git Blame 右键入口兼容平台的 ById 菜单处理器（此前仅 Simple 可注入）。</li>
             <li>1.15.5：修复 Blame 默认关闭时右键菜单入口也不安装：扫描始终运行并注入「Annotate with Git Blame / Hide Git Blame」，仅开启后才计算作者；顺带清理已销毁编辑器的注入记录。</li>

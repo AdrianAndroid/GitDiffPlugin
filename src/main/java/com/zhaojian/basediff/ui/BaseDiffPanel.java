@@ -262,6 +262,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
     private final Map<String, BlameSource> myBlameBase = new HashMap<>();
     private final Map<String, BlameSource> myBlameTarget = new HashMap<>();
     private final Map<Editor, ContextMenuPopupHandler> myBlamePopupHandlers = new HashMap<>();
+    private final Set<String> myBlamePopupFailureClasses = new HashSet<>();
     private final Timer myBlameTimer;
     /** Per diff editor: logical line + sub-line offset, preserved when git content reloads. */
     private static final class InnerAnchor {
@@ -1695,7 +1696,7 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                 return;
             }
             try {
-                java.lang.reflect.Field field = handler.getClass().getDeclaredField("myActionGroup");
+                java.lang.reflect.Field field = popupGroupField(handler.getClass());
                 field.setAccessible(true);
                 Object value = field.get(handler);
                 if (value instanceof DefaultActionGroup group) {
@@ -1716,9 +1717,24 @@ public final class BaseDiffPanel extends JPanel implements Disposable {
                     return;
                 }
             } catch (ReflectiveOperationException e) {
-                LOG.info("Base Diff: cannot access diff popup group: " + e);
+                String className = handler.getClass().getName();
+                if (myBlamePopupFailureClasses.add(className)) {
+                    LOG.info("Base Diff: cannot access diff popup group in " + className + ": " + e);
+                }
             }
         }
+    }
+
+    private static @NotNull java.lang.reflect.Field popupGroupField(@NotNull Class<?> type)
+            throws NoSuchFieldException {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            try {
+                return current.getDeclaredField("myActionGroup");
+            } catch (NoSuchFieldException ignored) {
+                // Field may be declared in a superclass (anonymous Simple subclasses).
+            }
+        }
+        throw new NoSuchFieldException("myActionGroup");
     }
 
     private final class ToggleBlamePopupAction extends DumbAwareAction {
